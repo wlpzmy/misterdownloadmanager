@@ -1,0 +1,29 @@
+[package]
+name = "mdm-telegram"
+description = "Telegram MTProto file downloads (grammers) for Mister Download Manager"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# SOCKS5 proxy support in grammers. `critical-section/std` is needed to link on Android.
+proxy = ["grammers-client/proxy", "dep:critical-section"]
+
+[dependencies]
+grammers-client = { version = "0.12", default-features = false }
+critical-section = { version = "1.2", features = ["std"], optional = true }
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

@@ -109,6 +109,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="magnet" />
             </intent-filter>
+            <!-- Telegram download links (tgdl://download?manifest=... or ?path=...). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="tgdl" />
+            </intent-filter>
         </activity>
         <!-- A file's link handed to MDM with its type, of any type: a browser's "open the
              download with another app" (Firefox for Android's) asks for one. A filter that names

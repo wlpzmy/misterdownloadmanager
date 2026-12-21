@@ -54,6 +54,8 @@ mdm-remote.workspace = true
 mdm-aria2.workspace = true
 mdm-tools.workspace = true
 mdm-torrent.workspace = true
+# Telegram (MTProto) downloads: an independent crate; proxy is a feature there.
+mdm-telegram = { workspace = true, features = ["proxy"] }
 # The version and the update check's order (help.rs).
 mdm-version.workspace = true
 open.workspace = true

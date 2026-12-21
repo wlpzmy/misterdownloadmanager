@@ -29,6 +29,7 @@ mdm-mcp = { path = "crates/mcp" }
 mdm-remote = { path = "crates/remote" }
 mdm-tools = { path = "crates/tools" }
 mdm-torrent = { path = "crates/torrent" }
+mdm-telegram = { path = "crates/telegram" }
 # The version and its forms (tools/release/version.py is its twin).
 mdm-version = { path = "crates/version" }
 

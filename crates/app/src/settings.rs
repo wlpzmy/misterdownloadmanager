@@ -205,6 +205,50 @@ impl DebridAccount {
     }
 }
 
+/// A Telegram bot credential held in the app's settings. On disk `secret` is a keychain
+/// reference (like [`DebridAccount`]); in memory it is the JSON of
+/// [`mdm_telegram::StoredCredential`]. Never shown, logged or put in a manifest.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TelegramAccount {
+    /// Stable id, for the order and for the keychain key (`telegram/<id>`).
+    pub id: u64,
+    pub enabled: bool,
+    pub name: String,
+    #[serde(with = "sealed")]
+    pub secret: String,
+}
+
+impl Default for TelegramAccount {
+    fn default() -> Self {
+        TelegramAccount {
+            id: 1,
+            enabled: true,
+            name: String::new(),
+            secret: String::new(),
+        }
+    }
+}
+
+/// Never the secret, even in a debug dump.
+impl std::fmt::Debug for TelegramAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TelegramAccount")
+            .field("id", &self.id)
+            .field("enabled", &self.enabled)
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TelegramAccount {
+    /// The parsed credential while it is readable (a keychain entry from another account reads
+    /// as None, as debrid's does). The result is kept in memory only.
+    pub fn credential(&self) -> Option<mdm_telegram::StoredCredential> {
+        mdm_telegram::StoredCredential::from_json(&self.secret).ok()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -568,6 +612,8 @@ pub struct Settings {
     pub allowed_certs: Vec<mdm_engine::AllowedCert>,
     /// Options → Accounts (#44): debrid service accounts, in the order they are asked.
     pub debrid_accounts: Vec<DebridAccount>,
+    /// Telegram bot credentials (sealed / keychain on disk), read by the Telegram downloader.
+    pub telegram_accounts: Vec<TelegramAccount>,
     /// "Download supported file-host links through these accounts".
     pub debrid_on: bool,
     /// Options → Accounts (#44): magnet links and .torrent files go to the first account, whose
@@ -1019,6 +1065,7 @@ impl Default for Settings {
             site_logins: Vec::new(),
             allowed_certs: Vec::new(),
             debrid_accounts: Vec::new(),
+            telegram_accounts: Vec::new(),
             debrid_on: true,
             debrid_torrents: false,
             sounds: Default::default(),
@@ -1230,6 +1277,18 @@ impl Settings {
                 &a.secret,
             );
         }
+        for (a, d) in self.telegram_accounts.iter().zip(&mut disk.telegram_accounts) {
+            d.secret = kept(
+                format!("telegram/{}", a.id),
+                &|| {
+                    format!(
+                        "Mister Download Manager: Telegram ({})",
+                        a.name
+                    )
+                },
+                &a.secret,
+            );
+        }
         // A site rule's proxy password (#1960), by its site and proxy user.
         for (rule, d) in self.site_rules.iter().zip(&mut disk.site_rules) {
             if rule.proxy_pass.is_empty() {
@@ -1438,6 +1497,14 @@ impl Settings {
     /// changes: `cat` itself, or General with one folder for every download (#1973).
     pub fn folder_category(&self, cat: crate::model::Category) -> crate::model::Category {
         crate::model::folder_category(cat, self.one_folder)
+    }
+
+    /// The first enabled Telegram credential that reads, cloned into memory for one run.
+    pub fn telegram_account(&self) -> Option<mdm_telegram::StoredCredential> {
+        self.telegram_accounts
+            .iter()
+            .filter(|a| a.enabled)
+            .find_map(TelegramAccount::credential)
     }
 
     /// The folder a download of `cat` was saved to becomes the folder its kind of download

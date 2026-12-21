@@ -1203,11 +1203,20 @@ pub fn parse_args(args: &[String]) -> Option<Command> {
             "startup" => cmd.startup = true,
             "fromhost" => cmd.hidden = true,
             "show" => cmd.show = it.next().map(|w| show_name(w)),
-            // A bare magnet link or .torrent file (what Windows passes for an association).
+            // A bare magnet link or .torrent file (what Windows passes for an association),
+            // plus MDM's Telegram deep links and manifest files.
             _ if a
                 .get(..7)
                 .is_some_and(|s| s.eq_ignore_ascii_case("magnet:"))
-                || a.to_ascii_lowercase().ends_with(".torrent") =>
+                || {
+                    let lower = a.to_ascii_lowercase();
+                    lower.ends_with(".torrent")
+                        || lower.ends_with(".tgmanifest.json")
+                        || lower.ends_with(".tgmanifest")
+                        || lower.ends_with(".tgdl.json")
+                }
+                || a.get(..5)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("tgdl:")) =>
             {
                 cmd.url = Some(a.clone());
             }
@@ -1245,6 +1254,10 @@ mod tests {
         assert_eq!(c.url.as_deref(), Some("magnet:?xt=urn:btih:abc"));
         let c = parse_args(&[r"C:\dl\x.TORRENT".into()]).unwrap();
         assert_eq!(c.url.as_deref(), Some(r"C:\dl\x.TORRENT"));
+        let c = parse_args(&["tgdl://download?manifest=abc".into()]).unwrap();
+        assert_eq!(c.url.as_deref(), Some("tgdl://download?manifest=abc"));
+        let c = parse_args(&[r"C:\dl\x.TGMANIFEST.JSON".into()]).unwrap();
+        assert_eq!(c.url.as_deref(), Some(r"C:\dl\x.TGMANIFEST.JSON"));
         assert!(parse_args(&["stray".into()]).is_none());
         let c = parse_args(&["/show".into(), "Options:Connection".into()]).unwrap();
         assert_eq!(c.show.as_deref(), Some("options:connection"));

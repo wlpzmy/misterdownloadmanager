@@ -888,6 +888,9 @@ pub struct Item {
     /// (or its one file, once known).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteSpec>,
+    /// A Telegram download's manifest (`crate::telegram`); None for every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram: Option<crate::telegram::TelegramSpec>,
     /// Safe deferred main name chosen in the progress window: applied in place once the
     /// download reaches `Status::Complete`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1102,6 +1105,8 @@ pub enum Job {
     Torrent(crate::torrents::Run),
     /// A torrent through a debrid account, then its files over HTTP (#44).
     Remote(mdm_debrid::torrents::RemoteTorrent),
+    /// A Telegram download through the independent `mdm-telegram` crate (MTProto pools).
+    Telegram(crate::telegram::Run),
     /// Files picked out of a ZIP on its server (#1775).
     Zip(mdm_engine::remotezip::Fetch),
 }
@@ -1370,6 +1375,7 @@ impl Job {
             Job::File(d) => d.snapshot(),
             Job::Torrent(t) => t.snapshot(),
             Job::Remote(r) => r.snapshot(),
+            Job::Telegram(t) => t.snapshot(),
             Job::Zip(z) => z.snapshot(),
             Job::Video { job, url } => tool_snapshot(job.progress(), url),
             Job::Gallery { job, url } => tool_snapshot(job.progress(), url),
@@ -1383,6 +1389,7 @@ impl Job {
             Job::Gallery { job, .. } => job.stop(),
             Job::Torrent(t) => t.cancel(),
             Job::Remote(r) => r.cancel(),
+            Job::Telegram(t) => t.cancel(),
             Job::Zip(z) => z.cancel(),
         }
     }
@@ -1438,6 +1445,7 @@ impl Job {
             Job::File(d) => d.set_speed_limit(rate),
             Job::Torrent(t) => t.set_speed_limit(rate),
             Job::Remote(r) => r.set_speed_limit(rate),
+            Job::Telegram(t) => t.set_speed_limit(rate),
             Job::Zip(z) => z.set_speed_limit(rate),
             Job::Video { job, .. } => job.set_speed_limit(rate),
             Job::Gallery { job, .. } => job.set_speed_limit(rate),
@@ -1481,6 +1489,7 @@ impl Job {
             Job::Video { job, .. } => job.speed_limit(),
             Job::Gallery { job, .. } => job.speed_limit(),
             Job::Remote(r) => r.speed_limit(),
+            Job::Telegram(t) => t.speed_limit(),
             Job::Zip(z) => z.speed_limit(),
         }
     }
@@ -1966,6 +1975,7 @@ impl Item {
             && self.video.is_none()
             && self.gallery.is_none()
             && self.remote.is_none()
+            && self.telegram.is_none()
             && self.zip.is_none()
     }
 
@@ -1983,6 +1993,7 @@ impl Item {
         c.gallery.clone_from(&self.gallery);
         c.zip.clone_from(&self.zip);
         c.remote.clone_from(&self.remote);
+        c.telegram.clone_from(&self.telegram);
         c.preexisting_folder = self.preexisting_folder;
         c.written_files.clone_from(&self.written_files);
         c.number_at_start = self.number_at_start;
@@ -2030,6 +2041,7 @@ impl Item {
             server: None,
             direct: false,
             remote: None,
+            telegram: None,
             rename_on_complete: None,
             preview_made: Vec::new(),
             preexisting_folder: false,
@@ -2080,6 +2092,7 @@ impl Item {
             && self.gallery.is_none()
             && self.torrent.is_none()
             && self.remote.is_none()
+            && self.telegram.is_none()
             && self.zip.is_none()
     }
 
@@ -2115,7 +2128,7 @@ impl Item {
                 "Files taken out of a ZIP can be moved once they're all out",
             ));
         }
-        Some(if self.torrent.is_some() || self.remote.is_some() {
+        Some(if self.torrent.is_some() || self.remote.is_some() || self.telegram.is_some() {
             // i18n: why a torrent that isn't finished can't be moved or renamed: the torrent engine writes its pieces into the files where they are
             crate::i18n::mark(
                 "A torrent can be moved once it's finished: until then the torrent engine writes its pieces where they are",
@@ -2134,6 +2147,11 @@ impl Item {
     pub fn owns_resume_state(&self) -> bool {
         if let Some(here) = self.resume_state_known() {
             return here;
+        }
+        // Telegram keeps its own resume state at the same path `Doomed` deletes; never parse
+        // it as the HTTP engine's format.
+        if self.telegram.is_some() {
+            return true;
         }
         // The window's thread never waits on the disk (diskwatch.rs); a debug build says so
         // where it is called from, as its disk watch would.

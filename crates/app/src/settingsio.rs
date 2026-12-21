@@ -53,6 +53,7 @@ pub const LEFT_OUT: &[(&str, Left)] = &[
     ("aria2_token", Left::Secret),
     ("site_logins", Left::Secret),
     ("debrid_accounts", Left::Secret),
+    ("telegram_accounts", Left::Secret),
     // The windows as they were left on this computer's screens.
     ("window", Left::Machine),
     ("window_maximized", Left::Machine),
@@ -328,6 +329,7 @@ fn without_secrets(s: &Settings) -> Settings {
     s.aria2_token.clear();
     s.site_logins.clear();
     s.debrid_accounts.clear();
+    s.telegram_accounts.clear();
     for rule in &mut s.site_rules {
         rule.proxy_pass.clear();
     }

@@ -110,6 +110,7 @@ mod sitewait;
 mod softgl;
 mod startcheck;
 mod stats;
+mod telegram;
 mod statswin;
 mod store;
 mod sysprogress;
