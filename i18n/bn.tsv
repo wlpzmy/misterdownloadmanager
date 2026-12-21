@@ -8652,6 +8652,10 @@
 #. {queue} = a queue name such as "Main queue" (keep the braces as they are)
 #, machine
 	Starting the queue "{queue}" at its start time	নির্ধারিত সময়ে “{queue}” সারিটি শুরু করা হচ্ছে
+#. text in the download list (sizes, speeds, status); text in phonekit.rs
+#. a video download's status once its page is read, while the video tool chooses its streams and the first connection is made, before any byte comes
+#, machine
+	Starting the video's download…	ভিডিওটির ডাউনলোড শুরু হচ্ছে…
 #. text in helpers.rs
 #. the first start's video helpers: a helper's download has started, its size not known yet
 #. the trailing ... means it is still going on: keep it
@@ -9839,6 +9843,10 @@
 #. the phone's Help page: the user guide's contents (its first page)
 #, machine
 	The whole guide	পুরো গাইড
+#. text in a dialog box
+#. button: download every video of the playlist the pasted link names
+#, machine
+	The whole playlist	পুরো প্লেলিস্ট
 #. text in errors.rs
 #. why a file can't be taken out of a ZIP on its server (#1775): the ZIP was replaced on the server after its files were listed; Zip preview is the window that lists them
 #, machine
@@ -10076,6 +10084,10 @@
 #. Options → Export / Import settings: what was pasted or picked is something else than settings copied or exported from Mister Download Manager
 #, machine
 	This isn't Mister Download Manager settings. Copy them with Copy as text, or save them with Export to a file, in the other MDM.	এটি Mister Download Manager-এর সেটিংস নয়। অন্য MDM-এ “টেক্সট হিসেবে কপি করুন” দিয়ে কপি করুন, অথবা “ফাইলে এক্সপোর্ট করুন” দিয়ে সংরক্ষণ করুন।
+#. text in a dialog box
+#. asked when a pasted YouTube link names a video and the playlist it was opened from: download the one video or every video of the playlist
+#, machine
+	This link opens a video in a playlist. Download only this video, or every video of the playlist?	এই লিংকটি একটি প্লেলিস্টের ভিডিও খোলে। শুধু এই ভিডিওটি ডাউনলোড করবেন, নাকি প্লেলিস্টের প্রতিটি ভিডিও?
 #. text in playlistdlg.rs
 #. in Download video, a playlist or channel that lists no video
 #, machine
@@ -10190,6 +10202,10 @@
 #. text in errors.rs
 #, machine
 	this version's helpers come with the app and are updated with it	এই সংস্করণের সাহায্যকারী অ্যাপের সাথে আসে এবং এর সাথে আপডেট হয়
+#. text in a dialog box
+#. button: download only the video the pasted link opens, not its playlist
+#, machine
+	This video	এই ভিডিও
 #. text in videophone.rs
 #. the phone's Download video page: why Subtitles can't be chosen: the video has none
 #, machine
@@ -11022,6 +11038,10 @@
 #. a field of a playlist's file name template: the video's id on its site
 #, machine
 	Video id	ভিডিও আইডি
+#. text in a dialog box
+#. title of the question asked when a pasted YouTube link names a video and its playlist
+#, machine
+	Video in a playlist	প্লেলিস্টের ভিডিও
 #. text in the Download video window
 #, machine
 	Video lookups use yt-dlp (about 23 MB, checked against its signature).	ভিডিও লুকআপ yt-dlp ব্যবহার করে (প্রায় 23 MB, এর স্বাক্ষরের বিরুদ্ধে চেক করা হয়েছে)।
@@ -14056,6 +14076,10 @@ menubar	&View	দেখুন(&V)
 #. noun: title of the side pane beside the download list that shows the selected download's picture and details (#1368)
 #, machine
 pane	Preview	প্রিভিউ
+#. text in the Add torrent window
+#. Torrent settings: tab title: settings about sharing/seeding (sharing finished torrents, where it stops, and the upload speed); a noun or heading, not the status "sharing now"
+#, machine
+tab	Sharing	শেয়ারিং
 #. text in phonesel.rs
 #. the phone's text selection toolbar: take the selected text out to the clipboard
 #, machine
