@@ -4465,6 +4465,80 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Adds a manifest from a `tgdl://` deep link or a local `*.tgmanifest.json` path, then
+    /// queues or starts it like any Add URL. The manifest has no credential; the URL stored on
+    /// the row is a stable `tgdl://manifest/<sha256>` (no inline payload or local path).
+    fn add_telegram_link(&mut self, input: &str, cmd: &ipc::Command, ctx: &egui::Context) {
+        let _ = ctx;
+        let manifest = match crate::telegram::manifest_from_input(input) {
+            Ok(manifest) => manifest,
+            Err(err) => {
+                tracing::info!("telegram manifest refused: {err}");
+                crate::dialogs::tell("Mister Download Manager", err);
+                return;
+            }
+        };
+        let url = match crate::telegram::manifest_url(&manifest) {
+            Ok(url) => url,
+            Err(err) => {
+                crate::dialogs::tell("Mister Download Manager", err);
+                return;
+            }
+        };
+        let cleaned = mdm_engine::naming::sanitize(&manifest.name);
+        let name = if cleaned.trim().is_empty() {
+            "telegram-file".to_owned()
+        } else {
+            cleaned
+        };
+        let category = cmd
+            .category
+            .as_deref()
+            .and_then(|k| Category::all().into_iter().find(|c| c.key() == k))
+            .unwrap_or_else(|| Category::of_download(&name, url.as_str(), cmd));
+        let dir = cmd
+            .dir
+            .clone()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.settings.save_dir(category, &self.downloads));
+        let dest = mdm_engine::naming::guess(&dir, &name);
+        let mut context = cmd.clone();
+        // The manifest payload or local path need not sit in downloads.json; the item keeps
+        // the parsed manifest itself.
+        context.url = None;
+        let queue = cmd
+            .queue
+            .as_deref()
+            .and_then(|n| self.queues.iter().position(|q| q.name == n))
+            .unwrap_or(0);
+        let size = manifest.size;
+        let parts = manifest.parts.len();
+        let sha = manifest.sha256.clone();
+        let later = cmd.later || self.settings.only_add_to_queue;
+        let id = self.push_item(
+            url,
+            dest,
+            category,
+            format!("Telegram manifest ({parts} part(s), SHA-256 {sha})"),
+            Some(size),
+            None,
+            context,
+            "Telegram",
+        );
+        if let Some(item) = self.item(id) {
+            item.telegram = Some(crate::telegram::TelegramSpec { manifest });
+            item.size = Some(size);
+            item.number_at_start = true;
+        }
+        self.dirty = true;
+        tracing::info!("download {id}: Telegram manifest added ({size} bytes, {parts} part(s))");
+        if later {
+            self.queues[queue].items.push(id);
+        } else {
+            self.start(id, true);
+        }
+    }
+
     fn push_item(
         &mut self,
         url: url::Url,
@@ -6391,6 +6465,12 @@ impl App {
             self.run(Cmd::Exit, None, ctx);
             return;
         }
+        if let Some(input) = cmd.url.as_deref()
+            && crate::telegram::is_telegram_link(input)
+        {
+            self.add_telegram_link(input, &cmd, ctx);
+            return;
+        }
         // A site this edition doesn't download from (edition.rs: Google Play's, YouTube),
         // shared, opened with MDM or sent by a browser: said calmly, nothing opened.
         if let Some(why) = [cmd.url.as_deref(), cmd.video_page.as_deref()]
@@ -6857,6 +6937,7 @@ impl App {
                     && i.gallery.is_none()
                     && i.torrent.is_none()
                     && i.remote.is_none()
+                    && i.telegram.is_none()
                     && i.zip.is_none()
             })
             .map(|i| {
@@ -7055,6 +7136,7 @@ impl App {
             || item.gallery.is_some()
             || item.zip.is_some()
             || item.remote.is_some()
+            || item.telegram.is_some()
             || item.rename_on_complete.is_none()
         {
             return true;
@@ -7174,6 +7256,11 @@ impl App {
         // Files picked out of a ZIP on its server (#1775).
         if self.item(id).is_some_and(|i| i.zip.is_some()) {
             self.start_zip(id, show);
+            return;
+        }
+        // A Telegram manifest download: independent MTProto pools (`crate::telegram`).
+        if self.item(id).is_some_and(|i| i.telegram.is_some()) {
+            self.start_telegram(id, show);
             return;
         }
         // A new download from Download File Info has nothing of its own on the disk yet: nothing
@@ -7689,6 +7776,7 @@ impl App {
             || i.video.is_some()
             || i.gallery.is_some()
             || i.zip.is_some()
+            || i.telegram.is_some()
         {
             return;
         }
@@ -11240,6 +11328,73 @@ impl App {
         self.dirty = true;
         if show {
             self.progress_window(id);
+        }
+    }
+
+    /// Starts or resumes a Telegram manifest download. The persisted item holds the manifest
+    /// only; the bot credential comes from the settings (keychain) into the crate's memory and
+    /// never touches the item, the log or a snapshot. The engine's part/state paths make
+    /// Pause, Resume, Delete and Move behave like a normal file download.
+    fn start_telegram(&mut self, id: u64, show: bool) {
+        let limit = self.settings.speed_limit();
+        let Some((url, spec, own, dest)) = self.item(id).and_then(|i| {
+            Some((
+                i.url.clone(),
+                i.telegram.clone()?,
+                i.own_limit,
+                i.dest.clone(),
+            ))
+        }) else {
+            return;
+        };
+        let Some(credential) = self.settings.telegram_account() else {
+            if let Some(item) = self.item(id) {
+                item.status = Status::Error;
+                item.error = Some("No enabled Telegram account is configured".to_owned());
+                item.last_try = Some(model::now_stamp());
+                item.note("Telegram credential is missing");
+            }
+            self.dirty = true;
+            return;
+        };
+        let proxy = self.settings.socks5_proxy();
+        let limit = own.or(limit);
+        let rt = self.rt.clone();
+        let _guard = rt.enter();
+        match crate::telegram::Run::start(
+            &rt,
+            url,
+            dest,
+            spec.manifest,
+            credential,
+            proxy,
+            limit,
+        ) {
+            Ok(job) => {
+                let Some(item) = self.item(id) else { return };
+                item.note(if item.downloaded > 0 {
+                    crate::i18n::t("Resumed")
+                } else {
+                    crate::i18n::t("Started")
+                });
+                item.live = Some(Live::new(model::Job::Telegram(job), item.downloaded));
+                item.status = Status::Downloading;
+                item.error = None;
+                item.last_try = Some(model::now_stamp());
+                self.dirty = true;
+                if show {
+                    self.progress_window(id);
+                }
+            }
+            Err(err) => {
+                if let Some(item) = self.item(id) {
+                    item.status = Status::Error;
+                    item.error = Some(err.clone());
+                    item.last_try = Some(model::now_stamp());
+                    item.note(format!("Telegram: {err}"));
+                }
+                self.dirty = true;
+            }
         }
     }
 
@@ -23135,6 +23290,10 @@ impl App {
             .filter_map(|i| match i.live.as_ref().map(|l| &*l.dl) {
                 Some(model::Job::File(d)) => {
                     d.cancel();
+                    Some(i.id)
+                }
+                Some(model::Job::Telegram(t)) => {
+                    t.cancel();
                     Some(i.id)
                 }
                 _ => None,
