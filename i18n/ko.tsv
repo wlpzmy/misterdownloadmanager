@@ -8932,6 +8932,10 @@
 #. {queue} = a queue name such as "Main queue" (keep the braces as they are)
 #, machine
 	Starting the queue "{queue}" at its start time	시작 시간에 "{queue}" 대기열을 시작하는 중
+#. text in the download list (sizes, speeds, status); text in phonekit.rs
+#. a video download's status once its page is read, while the video tool chooses its streams and the first connection is made, before any byte comes
+#, machine
+	Starting the video's download…	동영상 다운로드를 시작하는 중…
 #. text in helpers.rs
 #. the first start's video helpers: a helper's download has started, its size not known yet
 #. the trailing ... means it is still going on: keep it
@@ -10166,6 +10170,10 @@
 #. the phone's Help page: the user guide's contents (its first page)
 #, machine
 	The whole guide	전체 가이드
+#. text in a dialog box
+#. button: download every video of the playlist the pasted link names
+#, machine
+	The whole playlist	전체 재생 목록
 #. text in errors.rs
 #. why a file can't be taken out of a ZIP on its server (#1775): the ZIP was replaced on the server after its files were listed; Zip preview is the window that lists them
 #, machine
@@ -10413,6 +10421,10 @@
 #. Options → Export / Import settings: what was pasted or picked is something else than settings copied or exported from Mister Download Manager
 #, machine
 	This isn't Mister Download Manager settings. Copy them with Copy as text, or save them with Export to a file, in the other MDM.	Mister Download Manager 설정이 아닙니다. 다른 MDM에서 텍스트로 복사하거나 파일로 내보내어 저장하세요.
+#. text in a dialog box
+#. asked when a pasted YouTube link names a video and the playlist it was opened from: download the one video or every video of the playlist
+#, machine
+	This link opens a video in a playlist. Download only this video, or every video of the playlist?	이 링크는 재생 목록의 동영상을 엽니다. 이 동영상만 다운로드할까요, 아니면 재생 목록의 모든 동영상을 다운로드할까요?
 #. text in playlistdlg.rs
 #. in Download video, a playlist or channel that lists no video
 #, machine
@@ -10533,6 +10545,10 @@
 #. text in errors.rs
 #, machine
 	this version's helpers come with the app and are updated with it	이 버전의 도우미는 앱과 함께 제공되며 앱과 함께 업데이트됩니다
+#. text in a dialog box
+#. button: download only the video the pasted link opens, not its playlist
+#, machine
+	This video	이 동영상
 #. text in videophone.rs
 #. the phone's Download video page: why Subtitles can't be chosen: the video has none
 #, machine
@@ -11385,6 +11401,10 @@
 #. a field of a playlist's file name template: the video's id on its site
 #, machine
 	Video id	동영상 ID
+#. text in a dialog box
+#. title of the question asked when a pasted YouTube link names a video and its playlist
+#, machine
+	Video in a playlist	재생 목록의 동영상
 #. text in the Download video window
 #, machine
 	Video lookups use yt-dlp (about 23 MB, checked against its signature).	비디오 조회는 yt-dlp를 사용합니다(약 23MB, 서명 확인).
@@ -14638,6 +14658,10 @@ menubar	&View	&보기
 #. noun: title of the side pane beside the download list that shows the selected download's picture and details (#1368)
 #, machine
 pane	Preview	미리 보기
+#. text in the Add torrent window
+#. Torrent settings: tab title: settings about sharing/seeding (sharing finished torrents, where it stops, and the upload speed); a noun or heading, not the status "sharing now"
+#, machine
+tab	Sharing	공유 중
 #. text in phonesel.rs
 #. the phone's text selection toolbar: take the selected text out to the clipboard
 #, machine
