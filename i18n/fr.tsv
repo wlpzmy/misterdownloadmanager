@@ -8921,6 +8921,10 @@
 #. {queue} = a queue name such as "Main queue" (keep the braces as they are)
 #, machine
 	Starting the queue "{queue}" at its start time	Démarrage de la file d’attente « {queue} » à son heure prévue
+#. text in the download list (sizes, speeds, status); text in phonekit.rs
+#. a video download's status once its page is read, while the video tool chooses its streams and the first connection is made, before any byte comes
+#, machine
+	Starting the video's download…	Démarrage du téléchargement de la vidéo…
 #. text in helpers.rs
 #. the first start's video helpers: a helper's download has started, its size not known yet
 #. the trailing ... means it is still going on: keep it
@@ -10153,6 +10157,10 @@
 #. the phone's Help page: the user guide's contents (its first page)
 #, machine
 	The whole guide	Le guide complet
+#. text in a dialog box
+#. button: download every video of the playlist the pasted link names
+#, machine
+	The whole playlist	Toute la playlist
 #. text in errors.rs
 #. why a file can't be taken out of a ZIP on its server (#1775): the ZIP was replaced on the server after its files were listed; Zip preview is the window that lists them
 #, machine
@@ -10400,6 +10408,10 @@
 #. Options → Export / Import settings: what was pasted or picked is something else than settings copied or exported from Mister Download Manager
 #, machine
 	This isn't Mister Download Manager settings. Copy them with Copy as text, or save them with Export to a file, in the other MDM.	Il ne s’agit pas de paramètres de Mister Download Manager. Copiez-les avec « Copier sous forme de texte » ou enregistrez-les avec « Exporter vers un fichier » dans l’autre MDM.
+#. text in a dialog box
+#. asked when a pasted YouTube link names a video and the playlist it was opened from: download the one video or every video of the playlist
+#, machine
+	This link opens a video in a playlist. Download only this video, or every video of the playlist?	Ce lien ouvre une vidéo dans une playlist. Télécharger uniquement cette vidéo ou toutes les vidéos de la playlist ?
 #. text in playlistdlg.rs
 #. in Download video, a playlist or channel that lists no video
 #, machine
@@ -10519,6 +10531,10 @@
 #. text in errors.rs
 #, machine
 	this version's helpers come with the app and are updated with it	les assistants de cette version sont fournis avec l’application et sont mis à jour avec elle
+#. text in a dialog box
+#. button: download only the video the pasted link opens, not its playlist
+#, machine
+	This video	Cette vidéo
 #. text in videophone.rs
 #. the phone's Download video page: why Subtitles can't be chosen: the video has none
 #, machine
@@ -11371,6 +11387,10 @@
 #. a field of a playlist's file name template: the video's id on its site
 #, machine
 	Video id	ID de la vidéo
+#. text in a dialog box
+#. title of the question asked when a pasted YouTube link names a video and its playlist
+#, machine
+	Video in a playlist	Vidéo dans une playlist
 #. text in the Download video window
 #, machine
 	Video lookups use yt-dlp (about 23 MB, checked against its signature).	Les recherches de vidéos utilisent yt-dlp (environ 23 Mo, vérifié par sa signature).
@@ -14623,6 +14643,10 @@ menubar	&View	&Affichage
 #. noun: title of the side pane beside the download list that shows the selected download's picture and details (#1368)
 #, machine
 pane	Preview	Aperçu
+#. text in the Add torrent window
+#. Torrent settings: tab title: settings about sharing/seeding (sharing finished torrents, where it stops, and the upload speed); a noun or heading, not the status "sharing now"
+#, machine
+tab	Sharing	Partage
 #. text in phonesel.rs
 #. the phone's text selection toolbar: take the selected text out to the clipboard
 #, machine
