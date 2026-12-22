@@ -1681,6 +1681,8 @@
 #. text in phonebrowser.rs
 #. the phone's browser's settings: a button, forget the history only
 	Clear history	Clear history
+#. text in phoneoptions.rs
+	Clear saved credentials	Clear saved credentials
 #. text in phone.rs
 #. the phone's empty search result: empties the search field
 	Clear search	Clear search
@@ -5550,7 +5552,7 @@
 	Properties...	Properties...
 #. text in a download's progress window
 	Property	Property
-#. text in the Options window; text in settingsnames.rs
+#. text in the Options window; text in phoneoptions.rs; text in settingsnames.rs
 #. Site rules: column title: the rule's proxy (empty: the one in Options → Proxy / Socks; "No proxy"; or its address)
 	Proxy	Proxy
 #. text in errors.rs; text in the Options window; text in phoneoptions.rs; text in phonesettings.rs
@@ -5570,6 +5572,8 @@
 #. text in settingsnames.rs
 #. Import settings: Options → Proxy / Socks: the proxy is used for https:// addresses
 	Proxy for HTTPS	Proxy for HTTPS
+#. text in phoneoptions.rs
+	Proxy for Telegram	Proxy for Telegram
 #. text in settingsnames.rs
 #. Import settings: Options → Proxy / Socks: the proxy taken from the browser's settings
 	Proxy from the browser	Proxy from the browser
@@ -5986,7 +5990,7 @@
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Saudi Arabia	Saudi Arabia
-#. text in categories.rs; text in phoneoptions.rs; text in a download's Properties window; text in the Add torrent window
+#. text in categories.rs; button in the Options window; text in phoneoptions.rs; text in a download's Properties window; text in the Add torrent window
 #. verb: a phone's form's main button: keep what was typed
 	Save	Save
 #. message or event log entry in the main window
@@ -6966,6 +6970,18 @@
 #. text in android.rs
 #. the phone's notice at a queue's start time, under "The queue … is due to start": a tap opens Mister Download Manager and starts the queue
 	Tap to start it now	Tap to start it now
+#. message or event log entry in the main window; text in phonesettings.rs
+	Telegram	Telegram
+#. window title in the Options window
+#. window title: Telegram bot download credentials
+	Telegram credentials	Telegram credentials
+#. button in the Options window
+#. the trailing ... means it opens a window: keep it
+	Telegram credentials...	Telegram credentials...
+#. text in settingsnames.rs
+	Telegram download connections	Telegram download connections
+#. text in phoneoptions.rs
+	Telegram downloads use credentials from my.telegram.org and a bot token from @BotFather. Secrets are saved in this device's system keychain and are never shown again.	Telegram downloads use credentials from my.telegram.org and a bot token from @BotFather. Secrets are saved in this device's system keychain and are never shown again.
 #. text in phoneoptions.rs
 #. & marks the keyboard shortcut letter: keep one & before a letter of the translation
 	Tell a &friend	Tell a &friend
@@ -6992,9 +7008,14 @@
 #. button in the Options window
 #. the trailing ... means it opens a window: keep it
 	Test browser integration...	Test browser integration...
+#. button in the Options window; text in phoneoptions.rs
+	Test connection	Test connection
 #. text in archtest.rs
 #. in a download's log: the archive's damaged parts were downloaded again, and its test now finds no error
 	Tested again: the archive has no errors now	Tested again: the archive has no errors now
+#. text in phoneoptions.rs
+#. the trailing ... means it is still going on: keep it
+	Testing connection...	Testing connection...
 #. text in archtest.rs; text in the download list (sizes, speeds, status)
 #. in a download's log: its archive is being tested (read back and checked) before the download counts as done
 #. the trailing ... means it is still going on: keep it
@@ -8501,6 +8522,11 @@
 	User:	User:
 #. label in the Options window
 	UserName	UserName
+#. text in the Options window
+#. Telegram credential page: where the proxy is chosen and what HTTP proxy support does
+	Uses the manual SOCKS5 or HTTP proxy in Options → Proxy / Socks (HTTP via CONNECT, login supported).	Uses the manual SOCKS5 or HTTP proxy in Options → Proxy / Socks (HTTP via CONNECT, login supported).
+#. text in phoneoptions.rs
+	Uses the manual SOCKS5 or HTTP proxy in Proxy / Socks (HTTP via CONNECT, login supported).	Uses the manual SOCKS5 or HTTP proxy in Proxy / Socks (HTTP via CONNECT, login supported).
 #. tooltip (why a control is greyed) in the Add torrent window
 #. why "Connect over uTP too" is greyed in Torrent settings: incoming connections are off
 	uTP uses the port for incoming connections: turn on Accept incoming connections	uTP uses the port for incoming connections: turn on Accept incoming connections
