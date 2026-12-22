@@ -2061,6 +2061,8 @@ pub struct App {
     /// A damaged ZIP's file being made a part file again beside the window, its damaged parts to
     /// download (`mdm_engine::repair::reopen`): the download and the answer.
     refetching: Vec<(u64, std::sync::mpsc::Receiver<std::io::Result<u64>>)>,
+    /// Telegram tasks waiting for a one-time bot login before their download can start.
+    telegram_logins: Vec<crate::telegram::PendingLogin>,
     /// Deleted downloads' files, deleted beside the window (#1170).
     deleter: crate::deleter::Deleter,
     /// Finished files looked at beside the window for the duplicate check, the adds waiting.
@@ -3386,6 +3388,7 @@ impl App {
             tests: Default::default(),
             tests_resumed: false,
             refetching: Vec::new(),
+            telegram_logins: Vec::new(),
             deleter: {
                 // A file that couldn't go is said in the notice: drawn when it is told.
                 let ctx = ctx.clone();
@@ -11347,17 +11350,59 @@ impl App {
         }) else {
             return;
         };
-        let Some(credential) = self.settings.telegram_account() else {
+        let proxy = match self.settings.telegram_proxy() {
+            Ok(proxy) => proxy,
+            Err(err) => {
+                if let Some(item) = self.item(id) {
+                    item.status = Status::Error;
+                    item.error = Some(err.clone());
+                    item.last_try = Some(model::now_stamp());
+                    item.note(format!("Telegram: {err}"));
+                }
+                self.dirty = true;
+                return;
+            }
+        };
+        let credential = if let Some((_, account)) = self.settings.telegram_session_account() {
+            account.credential()
+        } else {
+            None
+        };
+        if credential.is_none() {
+            if let Some((account_id, account)) = self
+                .settings
+                .telegram_bot_account()
+                .map(|(_, a)| (a.id, a.bot_credential()))
+                .and_then(|(id, b)| b.map(|b| (id, b)))
+            {
+                if self.telegram_logins.iter().any(|p| p.id == id) {
+                    return;
+                }
+                let mut pending = crate::telegram::login_async(account, proxy);
+                pending.id = id;
+                pending.account_id = account_id;
+                pending.show = show;
+                self.telegram_logins.push(pending);
+                if let Some(item) = self.item(id) {
+                    item.error = None;
+                    item.note("Telegram: connecting…");
+                }
+                self.dirty = true;
+                return;
+            }
             if let Some(item) = self.item(id) {
                 item.status = Status::Error;
-                item.error = Some("No enabled Telegram account is configured".to_owned());
+                item.error = Some(
+                    "No Telegram credentials are configured. Add API ID, API Hash and bot token in the Telegram settings."
+                        .to_owned(),
+                );
                 item.last_try = Some(model::now_stamp());
                 item.note("Telegram credential is missing");
             }
             self.dirty = true;
             return;
-        };
-        let proxy = self.settings.socks5_proxy();
+        }
+        let credential = credential.unwrap();
         let limit = own.or(limit);
         let rt = self.rt.clone();
         let _guard = rt.enter();
@@ -11368,6 +11413,7 @@ impl App {
             spec.manifest,
             credential,
             proxy,
+            self.settings.telegram_connections(),
             limit,
         ) {
             Ok(job) => {
@@ -11395,6 +11441,73 @@ impl App {
                 }
                 self.dirty = true;
             }
+        }
+    }
+
+    /// Finishes background bot logins: caches the derived session in the account (keychain on
+    /// disk) and starts the waiting Telegram task; an error puts the task in Error with a
+    /// category-prefixed message.
+    fn poll_telegram_logins(&mut self, ctx: &egui::Context) {
+        if self.telegram_logins.is_empty() {
+            return;
+        }
+        let mut still = Vec::new();
+        let mut ready = Vec::new();
+        for pending in self.telegram_logins.drain(..) {
+            match pending.rx.try_recv() {
+                Ok(result) => ready.push((pending, Ok(result))),
+                Err(std::sync::mpsc::TryRecvError::Empty) => still.push(pending),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => ready.push((
+                    pending,
+                    Err("Telegram login stopped unexpectedly".to_owned()),
+                )),
+            }
+        }
+        self.telegram_logins = still;
+        let mut repaint = false;
+        for (pending, result) in ready {
+            repaint = true;
+            if self.item(pending.id).is_none() {
+                continue;
+            }
+            match result {
+                Ok(Ok(verified)) => {
+                    if let Some(account) = self
+                        .settings
+                        .telegram_accounts
+                        .iter_mut()
+                        .find(|a| a.id == pending.account_id)
+                    {
+                        if account.cache_session(&pending.credential, verified.session) {
+                            self.dirty = true;
+                        }
+                    }
+                    self.start_telegram(pending.id, pending.show);
+                }
+                Ok(Err(err)) => {
+                    if let Some(item) = self.item(pending.id) {
+                        item.status = Status::Error;
+                        item.error = Some(err.clone());
+                        item.last_try = Some(model::now_stamp());
+                        item.note(format!("Telegram: {err}"));
+                    }
+                    self.dirty = true;
+                }
+                Err(err) => {
+                    if let Some(item) = self.item(pending.id) {
+                        item.status = Status::Error;
+                        item.error = Some(err.clone());
+                        item.last_try = Some(model::now_stamp());
+                        item.note(format!("Telegram: {err}"));
+                    }
+                    self.dirty = true;
+                }
+            }
+        }
+        if repaint {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
 
@@ -14037,6 +14150,7 @@ impl App {
             .map(|i| i.id)
             .collect();
         ids.extend(self.tests.holding());
+        ids.extend(self.telegram_logins.iter().map(|p| p.id));
         ids.extend(self.refetching.iter().map(|(id, _)| *id));
         ids.extend(self.healing.keys().copied());
         ids.extend(self.renaming.iter().map(|(id, _)| *id));
@@ -14949,6 +15063,7 @@ impl App {
 
     /// Pull engine progress into the rows; open "Download complete" when one finishes.
     fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_telegram_logins(ctx);
         self.poll_moves();
         self.poll_part_moves();
         self.poll_dragged_out();
@@ -21477,6 +21592,15 @@ impl App {
         }
         if !self.torrents_started {
             self.torrents_started = true;
+            // Desktop .tgmanifest.json association: harmless when the package already installed
+            // it and follows the executable for portable/AppImage copies. Off-screen tests never
+            // touch the computer's shell. macOS uses Info.plist's document type instead.
+            if !crate::offscreen() {
+                #[cfg(windows)]
+                crate::win32::register_telegram_manifest();
+                #[cfg(target_os = "linux")]
+                crate::unix::register_telegram_manifest();
+            }
             // Torrent settings' switch never decided (a list from before #1058, a new one):
             // settled once, as the user chose (the installer's task, an earlier tick, or what the
             // system opens .torrent files with now), and saved for the browser integration. An

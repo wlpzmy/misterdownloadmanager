@@ -35,6 +35,8 @@ pub(crate) enum Section {
     /// Connection's Accounts (the debrid services') and its Add an account page.
     Accounts,
     AccountAdd,
+    /// Telegram bot download credentials (API ID, API Hash, bot token) and their connection test.
+    Telegram,
     /// Connection's Site rules, and a rule's page.
     SiteRules,
     SiteRule,
@@ -46,7 +48,7 @@ pub(crate) enum Section {
 
 impl Section {
     /// The categories Settings lists.
-    const ALL: [Section; 12] = [
+    const ALL: [Section; 13] = [
         Section::General,
         Section::Downloads,
         Section::Connection,
@@ -59,10 +61,11 @@ impl Section {
         Section::Appearance,
         Section::Transfer,
         Section::About,
+        Section::Telegram,
     ];
 
     /// Every page, those a category opens too (for `/show phone-settings:<name>`).
-    const PAGES: [Section; 19] = [
+    const PAGES: [Section; 20] = [
         Section::General,
         Section::Downloads,
         Section::Connection,
@@ -78,6 +81,7 @@ impl Section {
         Section::Logins,
         Section::Accounts,
         Section::AccountAdd,
+        Section::Telegram,
         Section::SiteRules,
         Section::SiteRule,
         Section::Certs,
@@ -104,6 +108,7 @@ impl Section {
             Section::Logins => t("Site logins"),
             Section::Accounts => t("Accounts"),
             Section::AccountAdd => t("Add an account"),
+            Section::Telegram => t("Telegram"),
             Section::SiteRules => t("Site rules"),
             // i18n: the phone's page of one site rule (its site, User-Agent, headers, proxy)
             Section::SiteRule => t("Site rule"),
@@ -127,7 +132,9 @@ impl Section {
             Section::Archives => Ico::File,
             Section::Grabber => Ico::Search,
             Section::Proxy => Ico::Link,
-            Section::Logins | Section::Accounts | Section::AccountAdd => Ico::Shield,
+            Section::Logins | Section::Accounts | Section::AccountAdd | Section::Telegram => {
+                Ico::Shield
+            }
             Section::SiteRules | Section::SiteRule => Ico::Globe,
             Section::Certs => Ico::Shield,
             Section::Transfer => Ico::Copy,
@@ -168,6 +175,8 @@ pub(crate) struct SettingsPage {
     pub(crate) form: Option<Box<(FormKind, Form)>>,
     /// The Add an account page's sign-in.
     account: Option<Box<crate::app::phoneoptions::AccountAdd>>,
+    /// The Telegram credentials page's fields and connection test.
+    telegram: Option<Box<crate::app::phoneoptions::TelegramPage>>,
     /// A site rule's page's fields.
     pub(crate) rule: Option<Box<crate::app::phoneoptions::RuleEditPage>>,
     /// Export and import's page (#1891): what it is doing, and an import's review.
@@ -190,6 +199,7 @@ impl SettingsPage {
             more_dialog: None,
             form: None,
             account: (section == Section::AccountAdd).then(Default::default),
+            telegram: (section == Section::Telegram).then(Default::default),
             rule: None,
             transfer: (section == Section::Transfer).then(Default::default),
         }
@@ -286,6 +296,11 @@ const SEARCHED: &[(Option<Section>, &str)] = &[
     (Some(Section::SiteRules), "Site rules"),
     (Some(Section::Accounts), "Accounts"),
     (Some(Section::Accounts), "Debrid service accounts"),
+    (Some(Section::Telegram), "Telegram"),
+    (Some(Section::Telegram), "API ID"),
+    (Some(Section::Telegram), "API Hash"),
+    (Some(Section::Telegram), "Bot token"),
+    (Some(Section::Telegram), "Telegram credentials"),
     (
         Some(Section::Torrents),
         "Keep sharing torrents after they finish",
@@ -555,6 +570,8 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if let Some(a) = p.account.as_deref_mut() {
                     added = self.account_add_rows(ui, a);
+                } else if let Some(t) = p.telegram.as_deref_mut() {
+                    self.telegram_rows(ui, t);
                 } else if let Some(r) = p.rule.as_deref_mut() {
                     added = self.rule_edit_rows(ui, r);
                 } else if let Some(t) = p.transfer.as_deref_mut() {
@@ -1259,6 +1276,8 @@ impl App {
             Section::About => self.about_rows(ui),
             // Its own rows (`transfer_rows`), drawn with the page's state.
             Section::Transfer => {}
+            // Its own rows (`telegram_rows`), drawn with the page's state.
+            Section::Telegram => {}
             Section::Archives
             | Section::Grabber
             | Section::Proxy

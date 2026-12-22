@@ -98,6 +98,8 @@ enum Sub {
     Dns(DnsEdit),
     /// Accounts → Add...: the service, a pasted token, and the sign-in running (#44).
     Account(AccountEdit),
+    /// Accounts → Telegram credentials...: API ID, API Hash, bot token and their connection test.
+    Telegram(Box<TelegramEdit>),
     /// Remote → Pair a device...: the code shown, until a device pairs or it is closed.
     Pair,
     /// Remote → Send to devices... (#2141): the MDMs this one sends to, those on the network,
@@ -3619,6 +3621,19 @@ impl OptionsDialog {
                 self.account_rows.selected = Some(i + 1);
             }
         }
+        // Telegram downloads: a permanent entry to the credential form, kept above the list's
+        // header so it stays visible on the Accounts page.
+        if winui::button_light(
+            ui,
+            r(o, 270.0, 68.0, 129.0, 21.0),
+            "Telegram credentials...",
+            ButtonKind::Normal,
+            false,
+        )
+        .clicked()
+        {
+            self.sub = Some(Sub::Telegram(Box::new(TelegramEdit::new(&self.s))));
+        }
         // Experimental until each service is confirmed with a real account (#44).
         let p = ui.painter().clone();
         let note = crate::i18n::t(
@@ -6581,6 +6596,25 @@ impl OptionsDialog {
                     Outcome::Closed => {}
                 }
             }
+            Sub::Telegram(mut e) => {
+                let out = window(
+                    ctx,
+                    "opt-telegram",
+                    // i18n: window title: Telegram bot download credentials
+                    "Telegram credentials",
+                    [
+                        420.0,
+                        370.0 + crate::dialogs::grow_extra(ctx, "opt-telegram"),
+                    ],
+                    false,
+                    LIGHT_BG(),
+                    |ui, o| telegram_dialog(ui, o, &mut e, &mut self.s),
+                );
+                match out {
+                    Outcome::Open => self.sub = Some(Sub::Telegram(e)),
+                    Outcome::Closed | Outcome::Done(()) => {}
+                }
+            }
             Sub::Account(mut e) => {
                 let out = window(
                     ctx,
@@ -7418,6 +7452,365 @@ impl Default for AccountEdit {
             password: String::new(),
             signin: Default::default(),
         }
+    }
+}
+
+/// The Telegram credential page's state: empty fields never echo the saved secret.
+struct TelegramEdit {
+    api_id: String,
+    api_hash: String,
+    bot_token: String,
+    show_hash: bool,
+    show_token: bool,
+    saved: bool,
+    error: Option<String>,
+    check: crate::telegram::BotCheck,
+    /// Fields of the typed credential whose test started a login, to pair the returned session
+    /// with Save; kept in memory only.
+    tested: Option<(i32, String, String)>,
+    /// Credential whose test is running (typed or saved), for caching its session after login.
+    active_cred: Option<mdm_telegram::BotCredential>,
+    cache_checked: bool,
+    connections: String,
+}
+
+impl TelegramEdit {
+    fn new(s: &crate::settings::Settings) -> Self {
+        Self {
+            api_id: String::new(),
+            api_hash: String::new(),
+            bot_token: String::new(),
+            show_hash: false,
+            show_token: false,
+            saved: s.telegram_accounts.iter().any(|a| !a.secret.is_empty()),
+            error: None,
+            check: Default::default(),
+            tested: None,
+            active_cred: None,
+            cache_checked: false,
+            connections: s.telegram_connections().to_string(),
+        }
+    }
+
+    fn fields_empty(&self) -> bool {
+        self.api_id.trim().is_empty()
+            && self.api_hash.trim().is_empty()
+            && self.bot_token.trim().is_empty()
+    }
+}
+
+fn telegram_status(e: &TelegramEdit) -> Option<(String, bool)> {
+    use crate::telegram::BotCheckResult as R;
+    match e.check.state() {
+        R::Idle => None,
+        R::Testing => Some(("Testing connection…".to_owned(), false)),
+        R::Ok { username, .. } => Some((format!("Connected as @{username}"), true)),
+        R::Failed { title, message } => Some((format!("{title}: {message}"), false)),
+    }
+}
+
+fn telegram_dialog(
+    ui: &mut Ui,
+    o: Pos2,
+    e: &mut TelegramEdit,
+    s: &mut crate::settings::Settings,
+) -> Outcome<()> {
+    let p = ui.painter().clone();
+    let ctx = ui.ctx().clone();
+    let on = true;
+    let label = |ui: &mut Ui, x: f32, y: f32, text: &str| {
+        winui::text_in_window(ui, &p, o.x + x, o.y + y, text, LIGHT_TEXT());
+    };
+    label(ui, 14.0, 27.0, "API ID:");
+    winui::edit_light(ui, r(o, 110.0, 17.0, 290.0, 22.0), &mut e.api_id, on, false);
+    label(ui, 14.0, 58.0, "API Hash:");
+    if e.show_hash {
+        winui::edit_light(ui, r(o, 110.0, 48.0, 222.0, 22.0), &mut e.api_hash, on, false);
+    } else {
+        winui::password_light(ui, r(o, 110.0, 48.0, 222.0, 22.0), &mut e.api_hash, on);
+    }
+    if winui::button_light(
+        ui,
+        r(o, 338.0, 49.0, 72.0, 22.0),
+        if e.show_hash { "Hide" } else { "Show" },
+        ButtonKind::Normal,
+        false,
+    )
+    .clicked()
+    {
+        e.show_hash = !e.show_hash;
+    }
+    label(ui, 14.0, 89.0, "Bot token:");
+    if e.show_token {
+        winui::edit_light(ui, r(o, 110.0, 79.0, 222.0, 22.0), &mut e.bot_token, on, false);
+    } else {
+        winui::password_light(ui, r(o, 110.0, 79.0, 222.0, 22.0), &mut e.bot_token, on);
+    }
+    if winui::button_light(
+        ui,
+        r(o, 338.0, 80.0, 72.0, 22.0),
+        if e.show_token { "Hide" } else { "Show" },
+        ButtonKind::Normal,
+        false,
+    )
+    .clicked()
+    {
+        e.show_token = !e.show_token;
+    }
+
+    label(
+        ui,
+        14.0,
+        114.0,
+        if e.saved {
+            "Saved in the system keychain."
+        } else {
+            "Not saved."
+        },
+    );
+    if winui::button_light(
+        ui,
+        r(o, 338.0, 108.0, 72.0, 22.0),
+        "Clear",
+        if e.saved { ButtonKind::Normal } else { ButtonKind::Disabled },
+        false,
+    )
+    .clicked()
+        && e.saved
+    {
+        s.telegram_accounts.clear();
+        e.api_id.clear();
+        e.api_hash.clear();
+        e.bot_token.clear();
+        e.show_hash = false;
+        e.show_token = false;
+        e.saved = false;
+        e.error = None;
+        e.tested = None;
+        e.active_cred = None;
+        e.check.reset();
+    }
+
+    let proxy_line = format!("Proxy: {}", s.telegram_proxy_summary());
+    let _ = winui::paragraph(
+        &p,
+        o.x + 14.0,
+        o.y + 137.0,
+        &proxy_line,
+        LIGHT_TEXT(),
+        o.x + 404.0,
+        14.0,
+    );
+    let _ = winui::paragraph(
+        &p,
+        o.x + 14.0,
+        o.y + 155.0,
+        // i18n: Telegram credential page: where the proxy is chosen and what HTTP proxy support does
+        "Uses the manual SOCKS5 or HTTP proxy in Options → Proxy / Socks (HTTP via CONNECT, login supported).",
+        LIGHT_TEXT(),
+        o.x + 404.0,
+        14.0,
+    );
+
+    if winui::button_light(
+        ui,
+        r(o, 110.0, 190.0, 112.0, 23.0),
+        "Test connection",
+        ButtonKind::Normal,
+        false,
+    )
+    .clicked()
+    {
+        e.error = None;
+        e.tested = None;
+        e.active_cred = None;
+        e.cache_checked = false;
+        e.check.reset();
+        let proxy = s.telegram_proxy();
+        if let Err(err) = &proxy {
+            e.error = Some(err.clone());
+        } else if e.fields_empty() {
+            let account = s
+                .telegram_accounts
+                .iter()
+                .find(|a| a.enabled && a.has_credential());
+            if let Some(account) = account {
+                if let Some(bot) = account.bot_credential() {
+                    if let Some(session) = bot.session.clone() {
+                        e.check.test_session(session, proxy.unwrap_or(None), &ctx);
+                    } else {
+                        e.active_cred = Some(bot.clone());
+                        e.check.test_bot(bot.without_session(), proxy.unwrap_or(None), &ctx);
+                    }
+                } else if let Some(session) = account.credential() {
+                    e.check.test_session(session, proxy.unwrap_or(None), &ctx);
+                } else {
+                    e.error = Some("The saved credential cannot be read (keychain locked or missing).".into());
+                }
+            } else {
+                e.error = Some("Enter API ID, API Hash and bot token.".into());
+            }
+        } else {
+            match mdm_telegram::BotCredential::parse_fields(
+                &e.api_id,
+                &e.api_hash,
+                &e.bot_token,
+            ) {
+                Ok(cred) => {
+                    e.tested = Some((
+                        cred.api_id,
+                        cred.api_hash.clone(),
+                        cred.bot_token.clone(),
+                    ));
+                    e.active_cred = Some(cred.clone());
+                    e.check.test_bot(cred.without_session(), proxy.unwrap_or(None), &ctx);
+                }
+                Err(err) => e.error = Some(err.to_string()),
+            }
+        }
+    }
+
+    // A successful login for the saved account is cached at once so a download reuses it.
+    if !e.cache_checked
+        && e.fields_empty()
+        && let Some(cred) = e.active_cred.clone()
+        && let crate::telegram::BotCheckResult::Ok { session: Some(session), .. } = e.check.state()
+    {
+        e.cache_checked = true;
+        if let Some(account) = s
+            .telegram_accounts
+            .iter_mut()
+            .find(|a| a.enabled && a.bot_credential().is_some())
+        {
+            account.cache_session(&cred, session);
+        }
+    }
+
+    match telegram_status(e) {
+        Some((text, ok)) => {
+            if matches!(e.check.state(), crate::telegram::BotCheckResult::Testing) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(150));
+            }
+            let _ = winui::paragraph(
+                &p,
+                o.x + 230.0,
+                o.y + 195.0,
+                &text,
+                if ok { crate::theme::colors().success } else { LIGHT_TEXT() },
+                o.x + 404.0,
+                14.0,
+            );
+        }
+        None => {}
+    }
+
+    label(
+        ui,
+        14.0,
+        229.0,
+        "Telegram download connections (4–32):",
+    );
+    let conn_resp = winui::spin_box(
+        ui,
+        r(o, 270.0, 222.0, 90.0, 22.0),
+        &mut e.connections,
+        u64::from(crate::settings::TELEGRAM_CONNECTION_MIN),
+        u64::from(crate::settings::TELEGRAM_CONNECTION_MAX),
+        on,
+        "opt-telegram-connections",
+    );
+    if conn_resp.changed()
+        && let Ok(n) = e.connections.parse::<u8>()
+    {
+        s.set_telegram_connections(n);
+    }
+
+    if let Some(err) = &e.error {
+        let _ = winui::paragraph(
+            &p,
+            o.x + 14.0,
+            o.y + 252.0,
+            err,
+            crate::theme::colors().error,
+            o.x + 404.0,
+            14.0,
+        );
+    }
+
+    if winui::button_light(
+        ui,
+        r(o, 238.0, 302.0, 78.0, 23.0),
+        "Save",
+        ButtonKind::Default,
+        false,
+    )
+    .clicked()
+    {
+        if e.fields_empty() {
+            if !e.saved {
+                e.error = Some("Enter API ID, API Hash and bot token.".into());
+            }
+        } else {
+            match mdm_telegram::BotCredential::parse_fields(
+                &e.api_id,
+                &e.api_hash,
+                &e.bot_token,
+            ) {
+                Ok(mut cred) => {
+                    let same = e.tested.as_ref().is_some_and(|(id, hash, token)| {
+                        *id == cred.api_id && hash == &cred.api_hash && token == &cred.bot_token
+                    });
+                    if same
+                        && let crate::telegram::BotCheckResult::Ok {
+                            session: Some(session),
+                            ..
+                        } = e.check.state()
+                    {
+                        cred.session = Some(session);
+                    }
+                    if let Some(json) = cred.to_json().ok() {
+                        let account = if let Some(first) = s.telegram_accounts.first_mut() {
+                            first
+                        } else {
+                            s.telegram_accounts.push(crate::settings::TelegramAccount::default());
+                            s.telegram_accounts.last_mut().unwrap()
+                        };
+                        account.enabled = true;
+                        if account.name.trim().is_empty() {
+                            account.name = "Telegram bot".into();
+                        }
+                        account.secret = json;
+                        e.saved = true;
+                        e.error = None;
+                        e.tested = None;
+                        e.active_cred = None;
+                        e.cache_checked = true;
+                        e.api_id.clear();
+                        e.api_hash.clear();
+                        e.bot_token.clear();
+                        e.show_hash = false;
+                        e.show_token = false;
+                    } else {
+                        e.error = Some("The credential could not be saved.".into());
+                    }
+                }
+                Err(err) => e.error = Some(err.to_string()),
+            }
+        }
+    }
+    if winui::button_light(
+        ui,
+        r(o, 324.0, 302.0, 78.0, 23.0),
+        "Close",
+        ButtonKind::Normal,
+        false,
+    )
+    .clicked()
+        || winui::escape_pressed(ui)
+    {
+        Outcome::Closed
+    } else {
+        Outcome::Open
     }
 }
 

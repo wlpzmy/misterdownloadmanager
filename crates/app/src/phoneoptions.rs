@@ -1196,6 +1196,54 @@ fn folder_labels() -> (String, String) {
     )
 }
 
+/// The phone's Telegram credentials page: typed fields (empty once saved; the secret is never
+/// echoed), the shared manual proxy summary, and one connection test.
+pub(crate) struct TelegramPage {
+    api_id: String,
+    api_hash: String,
+    bot_token: String,
+    show_hash: bool,
+    show_token: bool,
+    saved: bool,
+    field_error: Option<mdm_telegram::BotFieldError>,
+    notice: Option<String>,
+    check: crate::telegram::BotCheck,
+    tested: Option<(i32, String, String)>,
+    active_cred: Option<mdm_telegram::BotCredential>,
+    cache_checked: bool,
+    initialized: bool,
+    connections_dialog: Option<Dialog>,
+}
+
+impl Default for TelegramPage {
+    fn default() -> Self {
+        Self {
+            api_id: String::new(),
+            api_hash: String::new(),
+            bot_token: String::new(),
+            show_hash: false,
+            show_token: false,
+            saved: false,
+            field_error: None,
+            notice: None,
+            check: Default::default(),
+            tested: None,
+            active_cred: None,
+            cache_checked: false,
+            initialized: false,
+            connections_dialog: None,
+        }
+    }
+}
+
+impl TelegramPage {
+    fn fields_empty(&self) -> bool {
+        self.api_id.trim().is_empty()
+            && self.api_hash.trim().is_empty()
+            && self.bot_token.trim().is_empty()
+    }
+}
+
 /// Accounts → Add an account, on a phone: the service, then its way of signing in (a code typed
 /// at the service's page, a user name and password, or an API token), the state, and Add.
 pub(crate) struct AccountAdd {
@@ -1260,6 +1308,340 @@ pub(crate) fn note(ui: &mut Ui, text: &str, bad: bool) {
 impl App {
     /// Accounts: the debrid services' accounts, asked in the list's order; a tap on one moves it
     /// or removes it; Add an account opens its page.
+    /// The phone's Telegram settings page (Settings → Telegram): always-visible labelled
+    /// fields for API ID, API Hash and bot token (the last two masked, with Show/Hide), the
+    /// proxy used for downloads and connection tests, Save / Clear, and Test connection.
+    pub(crate) fn telegram_rows(&mut self, ui: &mut Ui, t: &mut TelegramPage) {
+        use crate::telegram::BotCheckResult as R;
+        let ctx = ui.ctx().clone();
+        let s = self.settings.clone();
+        if !t.initialized {
+            t.initialized = true;
+            t.saved = self.settings.telegram_accounts.iter().any(|a| !a.secret.is_empty());
+        }
+        note(
+            ui,
+            crate::i18n::t(
+                "Telegram downloads use credentials from my.telegram.org and a bot token from @BotFather. Secrets are saved in this device's system keychain and are never shown again.",
+            ),
+            false,
+        );
+        let fe = t.field_error.clone();
+        let err = |field: mdm_telegram::BotField| {
+            fe.as_ref()
+                .filter(|e| e.field == field)
+                .map(|e| e.message)
+        };
+        kit::field(
+            ui,
+            egui::Id::unique("phone-telegram-api-id"),
+            "API ID",
+            &mut t.api_id,
+            Keyboard::Number,
+            false,
+            "1234567",
+            err(mdm_telegram::BotField::ApiId),
+        );
+        kit::field(
+            ui,
+            egui::Id::unique("phone-telegram-api-hash"),
+            "API Hash",
+            &mut t.api_hash,
+            Keyboard::Text,
+            !t.show_hash,
+            "32 hex characters",
+            err(mdm_telegram::BotField::ApiHash),
+        );
+        if button_row(
+            ui,
+            egui::Id::unique("phone-telegram-api-hash-show"),
+            if t.show_hash { "Hide API Hash" } else { "Show API Hash" },
+            kit::Style::Outlined,
+            true,
+        ) {
+            t.show_hash = !t.show_hash;
+        }
+        kit::field(
+            ui,
+            egui::Id::unique("phone-telegram-bot-token"),
+            "Bot token",
+            &mut t.bot_token,
+            Keyboard::Text,
+            !t.show_token,
+            "123456:ABC…",
+            err(mdm_telegram::BotField::BotToken),
+        );
+        if button_row(
+            ui,
+            egui::Id::unique("phone-telegram-bot-token-show"),
+            if t.show_token { "Hide bot token" } else { "Show bot token" },
+            kit::Style::Outlined,
+            true,
+        ) {
+            t.show_token = !t.show_token;
+        }
+
+        let status = if t.saved {
+            "Saved in the system keychain."
+        } else {
+            "Not saved."
+        };
+        let r = Row::new("Telegram credentials").summary(status);
+        kit::row(ui, egui::Id::unique("phone-telegram-saved"), &r);
+        if t.saved
+            && button_row(
+                ui,
+                egui::Id::unique("phone-telegram-clear"),
+                crate::i18n::t("Clear saved credentials"),
+                kit::Style::Danger,
+                true,
+            )
+        {
+            let mut new = self.settings.clone();
+            new.telegram_accounts.clear();
+            self.phone_apply(new);
+            t.api_id.clear();
+            t.api_hash.clear();
+            t.bot_token.clear();
+            t.show_hash = false;
+            t.show_token = false;
+            t.saved = false;
+            t.field_error = None;
+            t.notice = None;
+            t.tested = None;
+            t.active_cred = None;
+            t.check.reset();
+        }
+
+        kit::section_header(ui, crate::i18n::t("Proxy"));
+        let summary = self.settings.telegram_proxy_summary();
+        let r = Row::new(crate::i18n::t("Proxy for Telegram"))
+            .summary(&summary)
+            .trailing(Trailing::Chevron);
+        if kit::row(ui, egui::Id::unique("phone-telegram-proxy"), &r).clicked() {
+            self.phone_open(crate::app::phone::PhonePage::Settings(
+                SettingsPage::new(Section::Proxy),
+            ));
+        }
+        note(
+            ui,
+            crate::i18n::t(
+                "Uses the manual SOCKS5 or HTTP proxy in Proxy / Socks (HTTP via CONNECT, login supported).",
+            ),
+            false,
+        );
+
+        kit::section_header(ui, "Downloads");
+        let conns = self.settings.telegram_connections();
+        let conn_summary = format!(
+            "{} ({}–{})",
+            conns,
+            crate::settings::TELEGRAM_CONNECTION_MIN,
+            crate::settings::TELEGRAM_CONNECTION_MAX
+        );
+        let r = Row::new("Telegram download connections")
+            .summary(&conn_summary)
+            .trailing(Trailing::Chevron);
+        if kit::row(ui, egui::Id::unique("phone-telegram-connections"), &r).clicked() {
+            t.connections_dialog = Some(Dialog::text(
+                "Telegram download connections",
+                &crate::app::phonesettings::range_text(
+                    u64::from(crate::settings::TELEGRAM_CONNECTION_MIN),
+                    u64::from(crate::settings::TELEGRAM_CONNECTION_MAX),
+                ),
+                &conns.to_string(),
+                true,
+                None,
+            ));
+        }
+        if t.connections_dialog.is_some() {
+            let mut close = false;
+            if let Some(d) = &mut t.connections_dialog {
+                match kit::dialog(
+                    &ctx,
+                    egui::Id::unique("phone-telegram-connections-dialog"),
+                    d,
+                ) {
+                    DialogOut::Open => {}
+                    DialogOut::Cancelled => close = true,
+                    DialogOut::Text(text) => {
+                        if let Ok(n) = text.trim().parse::<u8>()
+                            && (crate::settings::TELEGRAM_CONNECTION_MIN
+                                ..=crate::settings::TELEGRAM_CONNECTION_MAX)
+                                .contains(&n)
+                        {
+                            let mut new = self.settings.clone();
+                            new.set_telegram_connections(n);
+                            self.phone_apply(new);
+                            close = true;
+                        } else {
+                            d.set_error(Some(crate::app::phonesettings::range_text(
+                                u64::from(crate::settings::TELEGRAM_CONNECTION_MIN),
+                                u64::from(crate::settings::TELEGRAM_CONNECTION_MAX),
+                            )));
+                        }
+                    }
+                    _ => close = true,
+                }
+            }
+            if close {
+                t.connections_dialog = None;
+            }
+        }
+
+        if button_row(
+            ui,
+            egui::Id::unique("phone-telegram-test"),
+            crate::i18n::t("Test connection"),
+            kit::Style::Tonal,
+            true,
+        ) {
+            t.field_error = None;
+            t.notice = None;
+            t.tested = None;
+            t.active_cred = None;
+            t.cache_checked = false;
+            t.check.reset();
+            let proxy = self.settings.telegram_proxy();
+            if let Err(err) = &proxy {
+                t.notice = Some(err.clone());
+            } else if t.fields_empty() {
+                if let Some(account) = s
+                    .telegram_accounts
+                    .iter()
+                    .find(|a| a.enabled && a.has_credential())
+                {
+                    if let Some(bot) = account.bot_credential() {
+                        if let Some(session) = bot.session.clone() {
+                            t.check.test_session(session, proxy.unwrap_or(None), &ctx);
+                        } else {
+                            t.active_cred = Some(bot.clone());
+                            t.check.test_bot(bot.without_session(), proxy.unwrap_or(None), &ctx);
+                        }
+                    } else if let Some(session) = account.credential() {
+                        t.check.test_session(session, proxy.unwrap_or(None), &ctx);
+                    } else {
+                        t.notice = Some(
+                            "The saved credential cannot be read (keychain locked or missing)."
+                                .into(),
+                        );
+                    }
+                } else {
+                    t.notice = Some("Enter API ID, API Hash and bot token.".into());
+                }
+            } else {
+                match mdm_telegram::BotCredential::parse_fields(
+                    &t.api_id,
+                    &t.api_hash,
+                    &t.bot_token,
+                ) {
+                    Ok(cred) => {
+                        t.tested = Some((
+                            cred.api_id,
+                            cred.api_hash.clone(),
+                            cred.bot_token.clone(),
+                        ));
+                        t.active_cred = Some(cred.clone());
+                        t.check.test_bot(cred.without_session(), proxy.unwrap_or(None), &ctx);
+                    }
+                    Err(err) => t.field_error = Some(err),
+                }
+            }
+        }
+
+        // A successful login for the saved account is cached at once so downloads reuse it.
+        if !t.cache_checked
+            && t.fields_empty()
+            && let Some(cred) = t.active_cred.clone()
+            && let R::Ok { session: Some(session), .. } = t.check.state()
+        {
+            t.cache_checked = true;
+            let mut new = self.settings.clone();
+            if let Some(account) = new
+                .telegram_accounts
+                .iter_mut()
+                .find(|a| a.enabled && a.bot_credential().is_some())
+                && account.cache_session(&cred, session)
+            {
+                self.phone_apply(new);
+            }
+        }
+        let state = t.check.state();
+        match &state {
+            R::Idle => {}
+            R::Testing => {
+                note(ui, crate::i18n::t("Testing connection..."), false);
+                ctx.request_repaint_after(std::time::Duration::from_millis(150));
+            }
+            R::Ok { username, .. } => {
+                note(ui, &format!("Connected as @{username}"), false);
+            }
+            R::Failed { title, message } => {
+                note(ui, &format!("{title}: {message}"), true);
+            }
+        }
+        if let Some(err) = &t.field_error {
+            note(ui, &err.to_string(), true);
+        }
+        if let Some(notice) = &t.notice {
+            note(ui, notice, true);
+        }
+
+        let can_save = !t.fields_empty();
+        if button_row(
+            ui,
+            egui::Id::unique("phone-telegram-save"),
+            crate::i18n::t("Save"),
+            kit::Style::Primary,
+            can_save,
+        ) && can_save
+        {
+            match mdm_telegram::BotCredential::parse_fields(&t.api_id, &t.api_hash, &t.bot_token) {
+                Ok(mut cred) => {
+                    let same = t.tested.as_ref().is_some_and(|(id, hash, token)| {
+                        *id == cred.api_id && hash == &cred.api_hash && token == &cred.bot_token
+                    });
+                    if same
+                        && let R::Ok {
+                            session: Some(session),
+                            ..
+                        } = t.check.state()
+                    {
+                        cred.session = Some(session);
+                    }
+                    if let Ok(json) = cred.to_json() {
+                        let mut new = self.settings.clone();
+                        if new.telegram_accounts.is_empty() {
+                            new.telegram_accounts
+                                .push(crate::settings::TelegramAccount::default());
+                        }
+                        let account = &mut new.telegram_accounts[0];
+                        account.enabled = true;
+                        if account.name.trim().is_empty() {
+                            account.name = "Telegram bot".into();
+                        }
+                        account.secret = json;
+                        self.phone_apply(new);
+                        t.saved = true;
+                        t.field_error = None;
+                        t.notice = None;
+                        t.tested = None;
+                        t.active_cred = None;
+                        t.cache_checked = true;
+                        t.api_id.clear();
+                        t.api_hash.clear();
+                        t.bot_token.clear();
+                        t.show_hash = false;
+                        t.show_token = false;
+                    } else {
+                        t.notice = Some("The credential could not be saved.".into());
+                    }
+                }
+                Err(err) => t.field_error = Some(err),
+            }
+        }
+    }
+
     pub(crate) fn accounts_rows(&mut self, ui: &mut Ui) -> MoreTap {
         let s = self.settings.clone();
         let mut tap = MoreTap::None;
