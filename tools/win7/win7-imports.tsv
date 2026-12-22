@@ -168,6 +168,7 @@ kernel32.dll	GetModuleFileNameW	5.1	docs: sdk-api-src/content/libloaderapi/nf-li
 kernel32.dll	GetModuleHandleA	5.1	docs: sdk-api-src/content/libloaderapi/nf-libloaderapi-getmodulehandlea.md (Windows XP [desktop apps only])
 kernel32.dll	GetModuleHandleExW	5.1	docs: sdk-api-src/content/libloaderapi/nf-libloaderapi-getmodulehandleexa.md (Windows XP [desktop apps only])
 kernel32.dll	GetModuleHandleW	5.1	docs: sdk-api-src/content/libloaderapi/nf-libloaderapi-getmodulehandlea.md (Windows XP [desktop apps only])
+kernel32.dll	GetNativeSystemInfo	5.1	docs: sdk-api-src/content/sysinfoapi/nf-sysinfoapi-getnativesysteminfo.md (Windows XP [desktop apps | UWP apps])
 kernel32.dll	GetOEMCP	5.0	docs: sdk-api-src/content/winnls/nf-winnls-getoemcp.md (Windows 2000 Professional [desktop apps only])
 kernel32.dll	GetOverlappedResult	5.1	docs: sdk-api-src/content/ioapiset/nf-ioapiset-getoverlappedresult.md (Windows XP [desktop apps | UWP apps])
 kernel32.dll	GetProcAddress	5.1	docs: sdk-api-src/content/libloaderapi/nf-libloaderapi-getprocaddress.md (Windows XP [desktop apps | UWP apps])
@@ -177,6 +178,7 @@ kernel32.dll	GetQueuedCompletionStatusEx	6.0	docs: sdk-api-src/content/ioapiset/
 kernel32.dll	GetStartupInfoW	5.1	docs: sdk-api-src/content/processthreadsapi/nf-processthreadsapi-getstartupinfow.md (Windows XP [desktop apps only])
 kernel32.dll	GetStdHandle	5.0	the Console docs (learn.microsoft.com/windows/console/getstdhandle): Windows 2000 Professional
 kernel32.dll	GetStringTypeW	5.0	docs: sdk-api-src/content/stringapiset/nf-stringapiset-getstringtypew.md (Windows 2000 Professional [desktop apps | UWP apps])
+kernel32.dll	GetSystemDefaultLocaleName	6.0	docs: sdk-api-src/content/winnls/nf-winnls-getsystemdefaultlocalename.md (Windows Vista [desktop apps | UWP apps])
 kernel32.dll	GetSystemDirectoryW	5.0	docs: sdk-api-src/content/sysinfoapi/nf-sysinfoapi-getsystemdirectorya.md (Windows 2000 Professional [desktop apps | UWP apps])
 kernel32.dll	GetSystemInfo	5.0	docs: sdk-api-src/content/sysinfoapi/nf-sysinfoapi-getsysteminfo.md (Windows 2000 Professional [desktop apps | UWP apps])
 kernel32.dll	GetSystemPowerStatus	5.1	docs: sdk-api-src/content/winbase/nf-winbase-getsystempowerstatus.md (Windows XP [desktop apps | UWP apps])
@@ -188,6 +190,7 @@ kernel32.dll	GetTickCount	5.0	docs: sdk-api-src/content/sysinfoapi/nf-sysinfoapi
 kernel32.dll	GetTimeFormatEx	6.0	docs: sdk-api-src/content/datetimeapi/nf-datetimeapi-gettimeformatex.md (Windows Vista [desktop apps | UWP apps])
 kernel32.dll	GetTimeZoneInformation	5.0	docs: sdk-api-src/content/timezoneapi/nf-timezoneapi-gettimezoneinformation.md (Windows 2000 Professional [desktop apps | UWP apps])
 kernel32.dll	GetTimeZoneInformationForYear	6.0	docs: sdk-api-src/content/timezoneapi/nf-timezoneapi-gettimezoneinformationforyear.md (Windows Vista with SP1 [desktop apps | UWP apps])
+kernel32.dll	GetUserDefaultLocaleName	6.0	docs: sdk-api-src/content/winnls/nf-winnls-getuserdefaultlocalename.md (Windows Vista [desktop apps | UWP apps])
 kernel32.dll	GetUserPreferredUILanguages	6.0	docs: sdk-api-src/content/winnls/nf-winnls-getuserpreferreduilanguages.md (Windows Vista [desktop apps only])
 kernel32.dll	GetVolumeInformationByHandleW	6.0	docs: sdk-api-src/content/fileapi/nf-fileapi-getvolumeinformationbyhandlew.md (Windows Vista [desktop apps only])
 kernel32.dll	GetVolumeNameForVolumeMountPointW	5.1	docs: sdk-api-src/content/fileapi/nf-fileapi-getvolumenameforvolumemountpointw.md (Windows XP [desktop apps only])
