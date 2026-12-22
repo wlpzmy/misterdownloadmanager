@@ -8733,6 +8733,69 @@ const CAPABILITIES: &str = r"Software\MisterDownloadManager\Capabilities";
 const TORRENT_PROGID: &str = "MisterDownloadManager.Torrent";
 const MAGNET_PROGID: &str = "MisterDownloadManager.Magnet";
 
+/// ProgID for `.tgmanifest.json` (kept separate from `.json` and from the torrent ProgIDs).
+const TELEGRAM_MANIFEST_PROGID: &str = "MisterDownloadManager.TelegramManifest";
+
+/// Registers `.tgmanifest.json` for the current user (HKCU; no admin) with its own ProgID and
+/// literal compound-extension class. The `.json` class is never touched. Idempotent, follows
+/// the executable for portable copies; the installer writes the same keys under HKA.
+pub fn register_telegram_manifest() {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
+    let w = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
+    let set = |key: &str, name: Option<&str>, value: &str| {
+        let (key, value) = (w(key), w(value));
+        let name = name.map(w);
+        // SAFETY: NUL-terminated strings; the size covers the value's bytes.
+        unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr()),
+                REG_SZ,
+                value.as_ptr() as *const c_void,
+                (value.len() * 2) as u32,
+            );
+        }
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let exe = exe.display().to_string();
+    let open = format!("\"{exe}\" \"%1\"");
+    let icon = format!("\"{exe}\",0");
+    let prog = format!("Software\\Classes\\{TELEGRAM_MANIFEST_PROGID}");
+    set(&prog, None, "Telegram download manifest");
+    set(&format!("{prog}\\DefaultIcon"), None, &icon);
+    set(&format!("{prog}\\shell\\open\\command"), None, &open);
+    // Windows keys extensions by their literal key name; `.tgmanifest.json` never aliases `.json`.
+    set("Software\\Classes\\.tgmanifest.json", None, TELEGRAM_MANIFEST_PROGID);
+    set(
+        "Software\\Classes\\.tgmanifest.json\\OpenWithProgids",
+        Some(TELEGRAM_MANIFEST_PROGID),
+        "",
+    );
+    if !registered_for_everyone(&exe) {
+        set(CAPABILITIES, Some("ApplicationName"), REGISTERED_NAME);
+        set(
+            CAPABILITIES,
+            Some("ApplicationDescription"),
+            // i18n: Windows' Settings → Default apps: what Mister Download Manager is
+            crate::i18n::t("Downloads files, videos and torrents"),
+        );
+        set(CAPABILITIES, Some("ApplicationIcon"), &icon);
+        set(
+            &format!("{CAPABILITIES}\\FileAssociations"),
+            Some(".tgmanifest.json"),
+            TELEGRAM_MANIFEST_PROGID,
+        );
+        set(
+            "Software\\RegisteredApplications",
+            Some(REGISTERED_NAME),
+            CAPABILITIES,
+        );
+    }
+}
+
 /// Make MDM (on) or stop it being (off) what Windows opens magnet links and .torrent files
 /// with, for the current user (HKCU; no admin). Off removes only what points at us. `magnets`
 /// false (Torrent settings' "Leave magnet links to another program", #2669): on registers

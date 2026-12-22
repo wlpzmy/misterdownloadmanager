@@ -118,6 +118,12 @@ for pair in "${targets[@]}"; do
       <key>LSHandlerRank</key><string>Default</string>
       <key>LSItemContentTypes</key><array><string>org.bittorrent.torrent</string></array>
     </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Telegram Download Manifest</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>io.github.anefzaoui.misterdownloadmanager.telegram-manifest</string></array>
+    </dict>
   </array>
   <key>UTImportedTypeDeclarations</key>
   <array>
@@ -129,6 +135,21 @@ for pair in "${targets[@]}"; do
       <dict>
         <key>public.filename-extension</key><array><string>torrent</string></array>
         <key>public.mime-type</key><array><string>application/x-bittorrent</string></array>
+      </dict>
+    </dict>
+  </array>
+  <!-- Telegram download manifests: only the compound suffix .tgmanifest.json is claimed
+       (never the public.json type), so Finder handles every other .json file as before. -->
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.anefzaoui.misterdownloadmanager.telegram-manifest</string>
+      <key>UTTypeDescription</key><string>Telegram Download Manifest</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key><array><string>tgmanifest.json</string></array>
+        <key>public.mime-type</key><array><string>application/x-mdm-telegram-manifest</string></array>
       </dict>
     </dict>
   </array>

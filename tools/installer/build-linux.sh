@@ -51,7 +51,7 @@ mkdir -p "$stage"
 tree="$stage/tree"
 mkdir -p "$tree/usr/bin" "$tree/usr/share/applications" \
   "$tree/usr/share/icons/hicolor/256x256/apps" "$tree/usr/share/misterdownloadmanager" \
-  "$tree/usr/share/doc/misterdownloadmanager"
+  "$tree/usr/share/mime/packages" "$tree/usr/share/doc/misterdownloadmanager"
 for p in "${programs[@]}"; do install -m 755 "$bin/$p" "$tree/usr/bin/$p"; done
 # Crash reports: the release's symbols from the programs' debug info (the -symbols zip), then the
 # programs without it or their symbol table (#25; the build id that matches them to the symbols,
@@ -91,9 +91,11 @@ Icon=misterdownloadmanager
 Terminal=false
 Categories=Network;FileTransfer;
 StartupWMClass=misterdownloadmanager
-MimeType=x-scheme-handler/magnet;application/x-bittorrent;
+MimeType=x-scheme-handler/magnet;application/x-bittorrent;application/x-mdm-telegram-manifest;
 Keywords=mdm;idm;download manager;
 EOF
+install -m 644 "$root/data/linux/misterdownloadmanager-telegram.xml" \
+  "$tree/usr/share/mime/packages/misterdownloadmanager-telegram.xml"
 
 # tar.gz: the programs, the extension and the licence in one folder.
 plain="$stage/$name"
@@ -129,7 +131,7 @@ Package: misterdownloadmanager
 Version: $version_deb
 Architecture: $deb_arch
 Maintainer: Mister Download Manager <https://github.com/anefzaoui/misterdownloadmanager>
-Depends: libc6 (>= $glibc), libgtk-3-0, libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, ca-certificates
+Depends: libc6 (>= $glibc), libgtk-3-0, libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, ca-certificates, shared-mime-info
 Section: net
 Priority: optional
 Homepage: https://github.com/anefzaoui/misterdownloadmanager
@@ -149,7 +151,7 @@ Release: 1
 Summary: Download manager
 License: GPL-3.0-or-later
 URL: https://github.com/anefzaoui/misterdownloadmanager
-Requires: glibc >= $glibc, gtk3, mesa-libGL, mesa-libEGL, libxkbcommon, libxkbcommon-x11, ca-certificates
+Requires: glibc >= $glibc, gtk3, mesa-libGL, mesa-libEGL, libxkbcommon, libxkbcommon-x11, ca-certificates, shared-mime-info
 AutoReqProv: no
 
 %description
@@ -166,6 +168,7 @@ cp -a "$system/." %{buildroot}/
 /usr/bin/misterdownloadmanager-cli
 /usr/bin/misterdownloadmanager-mcp
 /usr/share/applications/misterdownloadmanager.desktop
+/usr/share/mime/packages/misterdownloadmanager-telegram.xml
 /usr/share/icons/hicolor/256x256/apps/misterdownloadmanager.png
 /usr/share/icons/hicolor/scalable/apps/misterdownloadmanager-symbolic.svg
 /usr/share/misterdownloadmanager

@@ -1545,6 +1545,137 @@ pub fn set_torrent_handlers(on: bool, magnets: bool) {
     }
 }
 
+/// MIME type and glob for Telegram download manifests (`.tgmanifest.json`): our own type,
+/// never `application/json`, so registering it leaves every `.json` file alone.
+pub const TELEGRAM_MANIFEST_MIME: &str = "application/x-mdm-telegram-manifest";
+
+/// The shared-mime-info package that we install or write for the manifest suffix.
+pub fn telegram_manifest_mime_xml() -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<mime-info xmlns=\"http://www.freedesktop.org/standards/shared-mime-info\">\n\
+  <mime-type type=\"{TELEGRAM_MANIFEST_MIME}\">\n\
+    <comment>Mister Download Manager Telegram download manifest</comment>\n\
+    <glob pattern=\"*.tgmanifest.json\"/>\n\
+  </mime-type>\n\
+</mime-info>\n"
+    )
+}
+
+/// `Exec=` value for a user-level desktop entry when no package installed one. The command is
+/// quoted per the Desktop Entry Specification's Exec rules and receives the file as `%U`.
+pub fn telegram_manifest_desktop(exe: &Path) -> String {
+    let raw = exe.to_string_lossy();
+    let mut quoted = String::with_capacity(raw.len() + 2);
+    quoted.push('"');
+    for ch in raw.chars() {
+        match ch {
+            '"' | '`' | '$' | '\\' => {
+                quoted.push('\\');
+                quoted.push(ch);
+            }
+            '%' => quoted.push_str("%%"),
+            _ => quoted.push(ch),
+        }
+    }
+    quoted.push('"');
+    format!(
+        "[Desktop Entry]\n\
+Type=Application\n\
+Name=Mister Download Manager\n\
+Comment=Download manager\n\
+Exec={quoted} %U\n\
+Icon=misterdownloadmanager\n\
+Terminal=false\n\
+Categories=Network;FileTransfer;\n\
+StartupWMClass=misterdownloadmanager\n\
+MimeType=x-scheme-handler/magnet;application/x-bittorrent;{TELEGRAM_MANIFEST_MIME};\n\
+Keywords=mdm;idm;download manager;\n"
+    )
+}
+
+/// First-run Linux registration of `.tgmanifest.json` for the current user (the package ships
+/// the same files under `/usr/share`): a private MIME type with glob `*.tgmanifest.json`, a
+/// desktop entry able to open it, then `update-mime-database` and a default handler only if the
+/// user has none. Never touches `*.json` and never overrides an existing choice.
+#[cfg(target_os = "linux")]
+pub fn register_telegram_manifest() {
+    let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) else {
+        return;
+    };
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(&home).join(".local/share"));
+    let mime_xml = data.join("mime/packages/misterdownloadmanager-telegram.xml");
+    let desktop = data.join("applications/misterdownloadmanager.desktop");
+    let system_desktop = Path::new("/usr/share/applications/misterdownloadmanager.desktop");
+    let mut changed = false;
+    if write_if_changed(&mime_xml, &telegram_manifest_mime_xml()) {
+        changed = true;
+    }
+    if !desktop.exists() && !system_desktop.exists() {
+        let exe = std::env::var_os("APPIMAGE")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_exe().ok());
+        if let Some(exe) = exe {
+            if write_if_changed(&desktop, &telegram_manifest_desktop(&exe)) {
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        let data = data.clone();
+        std::thread::spawn(move || {
+            let _ = Command::new("update-mime-database")
+                .arg(data.join("mime"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let current = Command::new("xdg-mime")
+                .args(["query", "default", TELEGRAM_MANIFEST_MIME])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                .unwrap_or_default();
+            if current.is_empty() {
+                let _ = Command::new("xdg-mime")
+                    .args(["default", DESKTOP_ENTRY, TELEGRAM_MANIFEST_MIME])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn register_telegram_manifest() {}
+
+/// Writes `text` only when the file is absent or differs; true when it wrote.
+fn write_if_changed(path: &Path, text: &str) -> bool {
+    if std::fs::read_to_string(path).ok().as_deref() == Some(text) {
+        return false;
+    }
+    if let Some(parent) = path.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        tracing::debug!("telegram manifest: cannot make {}: {e}", parent.display());
+        return false;
+    }
+    match std::fs::write(path, text) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::debug!("telegram manifest: cannot write {}: {e}", path.display());
+            false
+        }
+    }
+}
+
 /// Magnet links' MIME type, and the desktop entry the packages install.
 #[cfg(not(target_os = "macos"))]
 const MAGNET_TYPE: &str = "x-scheme-handler/magnet";
@@ -10840,5 +10971,39 @@ mod mac_drag {
         if let Some(up) = mouse_event(&window, NSEventType::LeftMouseUp, time, 0.0) {
             app.postEvent_atStart(&up, false);
         }
+    }
+}
+
+
+#[cfg(test)]
+mod telegram_manifest_tests {
+    use super::*;
+
+    #[test]
+    fn manifest_mime_xml_matches_only_the_tgmanifest_suffix() {
+        let xml = telegram_manifest_mime_xml();
+        assert!(xml.contains("type=\"application/x-mdm-telegram-manifest\""));
+        assert!(xml.contains("<glob pattern=\"*.tgmanifest.json\"/>"));
+        assert!(!xml.contains("pattern=\"*.json\""));
+    }
+
+    #[test]
+    fn manifest_desktop_entry_quotes_the_executable_and_lists_our_type() {
+        let entry = telegram_manifest_desktop(Path::new("/opt/My App/mdm%1"));
+        assert!(entry.contains("Exec=\"/opt/My App/mdm%%1\" %U"));
+        assert!(entry.contains("application/x-mdm-telegram-manifest;"));
+        assert!(!entry.contains(".json\n"));
+    }
+
+    #[test]
+    fn write_if_changed_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!("mdm-tgmanifest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("sub/test.xml");
+        assert!(write_if_changed(&file, "one"));
+        assert!(!write_if_changed(&file, "one"));
+        assert!(write_if_changed(&file, "two"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -222,6 +222,15 @@ Root: HKA; Subkey: "Software\MisterDownloadManager\Capabilities\FileAssociations
 Root: HKA; Subkey: "Software\MisterDownloadManager\Capabilities\UrlAssociations"; ValueType: string; ValueName: "magnet"; ValueData: "MisterDownloadManager.Magnet"; Tasks: torrents
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#AppName}"; ValueData: "Software\MisterDownloadManager\Capabilities"; Flags: uninsdeletevalue; Tasks: torrents
 
+; Telegram download manifests: MDM's own ProgID and the literal .tgmanifest.json class. The
+; .json class is deliberately not touched. win32.rs register_telegram_manifest writes the same
+; keys for the current user (and updates the path after a portable move).
+Root: HKA; Subkey: "Software\Classes\MisterDownloadManager.TelegramManifest"; ValueType: string; ValueName: ""; ValueData: "Telegram download manifest"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\MisterDownloadManager.TelegramManifest\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"
+Root: HKA; Subkey: "Software\Classes\MisterDownloadManager.TelegramManifest\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\.tgmanifest.json"; ValueType: string; ValueName: ""; ValueData: "MisterDownloadManager.TelegramManifest"; Flags: uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\.tgmanifest.json\OpenWithProgids"; ValueType: string; ValueName: "MisterDownloadManager.TelegramManifest"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+
 [Run]
 Filename: "{app}\{#HostExe}"; Parameters: "--register"; Flags: runhidden; Tasks: browser; Check: not IsAdminInstallMode
 Filename: "{app}\{#HostExe}"; Parameters: "--register --all-users"; Flags: runhidden; Tasks: browser; Check: IsAdminInstallMode

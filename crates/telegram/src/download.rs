@@ -28,6 +28,8 @@ use crate::manifest::{Manifest, ManifestError};
 /// Telegram's maximum `upload.getFile` chunk used by these downloads (512 KiB).
 pub const CHUNK_SIZE: u64 = 512 * 1024;
 pub const MAX_CONNECTIONS: usize = 32;
+/// `upload.getFile` requires `offset` and `limit` to be multiples of this.
+const LIMIT_ALIGN: u64 = 4096;
 const SAVE_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_STATE_BYTES: u64 = 64 * 1024 * 1024;
 const STATE_VERSION: u32 = 1;
@@ -594,6 +596,29 @@ fn build_chunks(manifest: &Manifest) -> Result<Vec<Chunk>, String> {
     Ok(chunks)
 }
 
+/// Round a tail chunk's `upload.getFile` limit up to Telegram's required 4096-byte
+/// alignment. Clamp to the 4096-aligned ceiling of the document tail and to
+/// `CHUNK_SIZE`; the caller truncates any extra returned bytes to the chunk length.
+fn aligned_request_limit(chunk_len: u32, bytes_to_eof: u64) -> u32 {
+    let chunk_aligned = u64::from(chunk_len).div_ceil(LIMIT_ALIGN) * LIMIT_ALIGN;
+    let eof_aligned = bytes_to_eof.div_ceil(LIMIT_ALIGN) * LIMIT_ALIGN;
+    chunk_aligned.min(eof_aligned).min(CHUNK_SIZE) as u32
+}
+
+/// Accept a response of at least `chunk_len` bytes (up to the aligned request limit)
+/// and write only the chunk's declared `length`; discard any padding beyond it.
+fn response_payload<'a>(
+    bytes: &'a [u8],
+    chunk_len: usize,
+    request_limit: u32,
+) -> Result<&'a [u8], usize> {
+    if bytes.len() < chunk_len || bytes.len() > request_limit as usize {
+        Err(bytes.len())
+    } else {
+        Ok(&bytes[..chunk_len])
+    }
+}
+
 fn prepare(config: &Config, shared: &Arc<Shared>) -> Result<Prepared, String> {
     let chunks = build_chunks(&config.manifest)?;
     let total = config.manifest.size;
@@ -947,6 +972,8 @@ async fn worker_main(
             .reference(part)
             .map_err(|e| format!("chunk {chunk_idx}: {e}"))?;
         let offset = part.start.saturating_add(chunk.offset);
+        let bytes_to_eof = part.file_size.saturating_sub(offset);
+        let request_limit = aligned_request_limit(chunk.len, bytes_to_eof);
         let location = tl::enums::InputFileLocation::InputDocumentFileLocation(
             tl::types::InputDocumentFileLocation {
                 id: part.document_id,
@@ -960,7 +987,7 @@ async fn worker_main(
             cdn_supported: false,
             location,
             offset: offset as i64,
-            limit: chunk.len as i32,
+            limit: request_limit as i32,
         };
         let mut attempts = 0u32;
         let mut errors = 0u32;
@@ -976,23 +1003,25 @@ async fn worker_main(
             };
             match res {
                 Ok(tl::enums::upload::File::File(f)) => {
-                    let got = f.bytes.len();
-                    if got != chunk.len as usize {
-                        shared.record_retry();
-                        errors += 1;
-                        if errors >= 8 || attempts >= 50 {
-                            return Err(format!(
-                                "chunk {chunk_idx} failed after {attempts} attempts: server returned {got} of {} bytes",
-                                chunk.len
-                            ));
+                    let payload = match response_payload(&f.bytes, chunk.len as usize, request_limit) {
+                        Ok(bytes) => bytes,
+                        Err(got) => {
+                            shared.record_retry();
+                            errors += 1;
+                            if errors >= 8 || attempts >= 50 {
+                                return Err(format!(
+                                    "chunk {chunk_idx} failed after {attempts} attempts: server returned {got} bytes (need {}, requested limit {request_limit})",
+                                    chunk.len
+                                ));
+                            }
+                            shared.conn_state(id, ConnState::Backoff);
+                            if !sleep_or_cancel(shared, retry_delay(errors)).await {
+                                return Ok(());
+                            }
+                            continue;
                         }
-                        shared.conn_state(id, ConnState::Backoff);
-                        if !sleep_or_cancel(shared, retry_delay(errors)).await {
-                            return Ok(());
-                        }
-                        continue;
-                    }
-                    write_all_at(file, chunk.global, &f.bytes)
+                    };
+                    write_all_at(file, chunk.global, payload)
                         .map_err(|e| format!("chunk {chunk_idx}: cannot write part file: {e}"))?;
                     shared.mark_chunk_done(chunk_idx, chunk.len as u64);
                     shared.conn_added(id, chunk.len as u64);
@@ -1230,6 +1259,50 @@ mod tests {
         assert_eq!(chunks[3].len as u64, 600 * 1024 - CHUNK_SIZE);
         assert_eq!(chunks[2].part, 1);
         assert_eq!(chunks[2].offset, 0);
+    }
+
+    #[test]
+    fn tail_chunk_limit_aligns_to_4096_and_truncates_extra_bytes() {
+        let m = sample_manifest(vec![crate::manifest::Part {
+            dc_id: 5,
+            document_id: 1,
+            access_hash: 2,
+            file_reference_hex: "00ff".into(),
+            file_size: 5000,
+            start: 0,
+            length: 5000,
+            source: None,
+        }]);
+        let chunks = build_chunks(&m).unwrap();
+        assert_eq!(chunks.len(), 1);
+        let chunk = &chunks[0];
+        assert_eq!(chunk.len, 5000);
+
+        // 5000-byte tail must ask Telegram for a 4096-aligned 8192-byte limit.
+        let request_limit = aligned_request_limit(chunk.len, 5000);
+        assert_eq!(request_limit, 8192);
+        assert_eq!(aligned_request_limit(4096, 4096), 4096);
+        assert_eq!(aligned_request_limit(1, 1), 4096);
+        assert_eq!(
+            aligned_request_limit(CHUNK_SIZE as u32, 10 * 1024 * 1024),
+            CHUNK_SIZE as u32
+        );
+
+        // Server may return the aligned 8192 bytes when the range is not at EOF;
+        // only the declared 5000 bytes may be written.
+        let extra = vec![0xAB; 8192];
+        let payload = response_payload(&extra, chunk.len as usize, request_limit).unwrap();
+        assert_eq!(payload.len(), 5000);
+        assert!(payload.iter().all(|&b| b == 0xAB));
+
+        // Server may also truncate at the real document end and return exactly 5000 bytes.
+        let exactly = vec![0xCD; 5000];
+        let payload = response_payload(&exactly, chunk.len as usize, request_limit).unwrap();
+        assert_eq!(payload.len(), 5000);
+
+        // Short or over-limit responses are rejected and retried.
+        assert!(response_payload(&vec![0u8; 4999], 5000, request_limit).is_err());
+        assert!(response_payload(&vec![0u8; 8193], 5000, request_limit).is_err());
     }
 
     #[test]

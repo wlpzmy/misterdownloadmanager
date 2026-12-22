@@ -242,12 +242,48 @@ impl std::fmt::Debug for TelegramAccount {
 }
 
 impl TelegramAccount {
-    /// The parsed credential while it is readable (a keychain entry from another account reads
-    /// as None, as debrid's does). The result is kept in memory only.
+    /// The typed bot credential (API ID, API hash, bot token) while it is readable. A legacy
+    /// session-only account reads as None; the keychain entry from another account too.
+    pub fn bot_credential(&self) -> Option<mdm_telegram::BotCredential> {
+        mdm_telegram::BotCredential::from_json(&self.secret).ok()
+    }
+
+    /// The parsed session credential while it is readable: the cached session of a bot
+    /// credential, or a legacy session-only account. The result is kept in memory only.
     pub fn credential(&self) -> Option<mdm_telegram::StoredCredential> {
-        mdm_telegram::StoredCredential::from_json(&self.secret).ok()
+        self.bot_credential()
+            .and_then(|b| b.session)
+            .or_else(|| mdm_telegram::StoredCredential::from_json(&self.secret).ok())
+    }
+
+    /// Whether this account holds a complete readable credential or a saved session.
+    pub fn has_credential(&self) -> bool {
+        self.credential().is_some()
+            || self.bot_credential().is_some_and(|b| b.validate().is_ok())
+    }
+
+    /// Replaces the cached session after a successful login or test, but only while the saved
+    /// bot credential is still exactly `credential`'s (the user may have edited it meanwhile).
+    pub fn cache_session(&mut self, credential: &mdm_telegram::BotCredential, session: mdm_telegram::StoredCredential) -> bool {
+        let Ok(mut saved) = mdm_telegram::BotCredential::from_json(&self.secret) else {
+            return false;
+        };
+        if saved.api_id != credential.api_id
+            || saved.api_hash != credential.api_hash
+            || saved.bot_token != credential.bot_token
+        {
+            return false;
+        }
+        saved.session = Some(session);
+        self.secret = saved.to_json().unwrap_or_default();
+        true
     }
 }
+
+/// Telegram downloader connection bounds and default; the UI enforces the same range.
+pub const TELEGRAM_CONNECTION_MIN: u8 = 4;
+pub const TELEGRAM_CONNECTION_MAX: u8 = 32;
+pub const TELEGRAM_CONNECTION_DEFAULT: u8 = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -614,6 +650,9 @@ pub struct Settings {
     pub debrid_accounts: Vec<DebridAccount>,
     /// Telegram bot credentials (sealed / keychain on disk), read by the Telegram downloader.
     pub telegram_accounts: Vec<TelegramAccount>,
+    /// Telegram downloads' parallel sender pools, 4..=32 (default 8). New tasks use it;
+    /// running tasks keep the count they started with.
+    pub telegram_connections: u8,
     /// "Download supported file-host links through these accounts".
     pub debrid_on: bool,
     /// Options → Accounts (#44): magnet links and .torrent files go to the first account, whose
@@ -1066,6 +1105,7 @@ impl Default for Settings {
             allowed_certs: Vec::new(),
             debrid_accounts: Vec::new(),
             telegram_accounts: Vec::new(),
+            telegram_connections: TELEGRAM_CONNECTION_DEFAULT,
             debrid_on: true,
             debrid_torrents: false,
             sounds: Default::default(),
@@ -1499,12 +1539,105 @@ impl Settings {
         crate::model::folder_category(cat, self.one_folder)
     }
 
-    /// The first enabled Telegram credential that reads, cloned into memory for one run.
-    pub fn telegram_account(&self) -> Option<mdm_telegram::StoredCredential> {
+    /// Telegram downloader connection count, kept inside the UI's supported range.
+    pub fn telegram_connections(&self) -> usize {
+        usize::from(self.telegram_connections.clamp(
+            TELEGRAM_CONNECTION_MIN,
+            TELEGRAM_CONNECTION_MAX,
+        ))
+    }
+
+    /// Sets the Telegram connection count, clamped to the UI's range.
+    pub fn set_telegram_connections(&mut self, n: u8) {
+        self.telegram_connections = n.clamp(TELEGRAM_CONNECTION_MIN, TELEGRAM_CONNECTION_MAX);
+    }
+
+    /// The first enabled Telegram account with a readable session, plus its index.
+    pub fn telegram_session_account(&self) -> Option<(usize, &TelegramAccount)> {
         self.telegram_accounts
             .iter()
-            .filter(|a| a.enabled)
-            .find_map(TelegramAccount::credential)
+            .enumerate()
+            .find(|(_, a)| a.enabled && a.credential().is_some())
+    }
+
+    /// The first enabled Telegram account holding a typed bot credential (even before its
+    /// first login), plus its index.
+    pub fn telegram_bot_account(&self) -> Option<(usize, &TelegramAccount)> {
+        self.telegram_accounts
+            .iter()
+            .enumerate()
+            .find(|(_, a)| a.enabled && a.bot_credential().is_some())
+    }
+
+    /// The proxy the Telegram module uses: the manual proxy in Proxy / Socks when it is a
+    /// SOCKS5 or HTTP proxy (login included, percent-encoded in the URL). None means direct;
+    /// Err explains an unsupported manual type or a malformed address. Other proxy modes are
+    /// not used by Telegram, matching how torrents take only the manual SOCKS5 proxy.
+    pub fn telegram_proxy(&self) -> Result<Option<String>, String> {
+        if self.proxy_mode != 3 {
+            return Ok(None);
+        }
+        let Some((kind, remote, at)) = self.manual_proxy() else {
+            return Ok(None);
+        };
+        let scheme = match kind {
+            ProxyKind::Socks5 => {
+                if remote {
+                    "socks5h"
+                } else {
+                    "socks5"
+                }
+            }
+            ProxyKind::Http => "http",
+            ProxyKind::Https => {
+                return Err(
+                    "Telegram supports manual SOCKS5 or HTTP proxies; the selected proxy type is HTTPS."
+                        .into(),
+                );
+            }
+            ProxyKind::Socks4 => {
+                return Err(
+                    "Telegram supports manual SOCKS5 or HTTP proxies; the selected proxy type is SOCKS4."
+                        .into(),
+                );
+            }
+        };
+        let mut url = url::Url::parse(&format!("{scheme}://{at}"))
+            .map_err(|_| "The manual proxy address is not valid.".to_string())?;
+        if !self.proxy_user.is_empty() {
+            let _ = url.set_username(&self.proxy_user);
+            let _ = url.set_password(Some(&self.proxy_pass));
+        }
+        Ok(Some(url.as_str().trim_end_matches('/').to_owned()))
+    }
+
+    /// A safe one-line summary of [`Self::telegram_proxy`] for the credential page: scheme,
+    /// host and port, and whether a login is set, never the proxy password.
+    pub fn telegram_proxy_summary(&self) -> String {
+        match self.telegram_proxy() {
+            Ok(None) => {
+                if self.proxy_mode == 3 {
+                    "Direct (manual proxy address is empty)".into()
+                } else {
+                    "Direct (manual proxy is off)".into()
+                }
+            }
+            Ok(Some(raw)) => match url::Url::parse(&raw) {
+                Ok(u) => {
+                    let host = u.host_str().unwrap_or("?");
+                    let port = u.port_or_known_default().unwrap_or(0);
+                    let scheme = u.scheme().to_ascii_uppercase();
+                    let login = if u.username().is_empty() {
+                        ""
+                    } else {
+                        " · login"
+                    };
+                    format!("{scheme} {host}:{port}{login}")
+                }
+                Err(_) => "Proxy address is invalid".into(),
+            },
+            Err(e) => e,
+        }
     }
 
     /// The folder a download of `cat` was saved to becomes the folder its kind of download
@@ -3709,4 +3842,84 @@ pub(crate) mod sealed {
             serde_json::from_str(&serde_json::to_string(&yes).unwrap()).unwrap();
         assert!(again.torrent_share_asked && again.shares_finished());
     }
+
+    #[test]
+    fn telegram_account_bot_credential_and_legacy_session_coexist() {
+        let hash = "0123456789abcdef0123456789abcdef";
+        let cred = mdm_telegram::BotCredential::parse_fields("123456", hash, "123456:Aa0_-z").unwrap();
+        let mut account = crate::settings::TelegramAccount {
+            id: 1,
+            enabled: true,
+            name: "bot".into(),
+            secret: cred.to_json().unwrap(),
+        };
+        assert!(account.bot_credential().is_some());
+        assert!(account.credential().is_none());
+        assert!(account.has_credential());
+        assert!(!format!("{account:?}").contains(hash));
+        let key = "ab".repeat(256);
+        let session = mdm_telegram::StoredCredential::from_json(&format!(
+            r#"{{"api_id":123456,"auth_key":"{key}","dc_id":5,"ip":"91.108.56.181","port":443}}"#
+        ))
+        .unwrap();
+        assert!(account.cache_session(&cred, session));
+        assert!(account.credential().is_some());
+        // A different token does not accept the old session.
+        let other = mdm_telegram::BotCredential::parse_fields("123456", hash, "123456:other").unwrap();
+        let mut stale = account.clone();
+        assert!(!stale.cache_session(&other, stale.credential().unwrap()));
+
+        // Legacy session-only accounts keep working.
+        let legacy = crate::settings::TelegramAccount {
+            id: 2,
+            enabled: true,
+            name: "legacy".into(),
+            secret: format!(r#"{{"api_id":123456,"auth_key":"{key}","dc_id":5,"ip":"91.108.56.181","port":443}}"#),
+        };
+        assert!(legacy.bot_credential().is_none());
+        assert!(legacy.credential().is_some());
+        assert!(legacy.has_credential());
+    }
+
+    #[test]
+    fn telegram_connections_defaults_and_clamps_to_supported_range() {
+        let mut s = crate::settings::Settings::default();
+        assert_eq!(s.telegram_connections, crate::settings::TELEGRAM_CONNECTION_DEFAULT);
+        assert_eq!(s.telegram_connections(), 8);
+        s.set_telegram_connections(1);
+        assert_eq!(s.telegram_connections(), 4);
+        s.set_telegram_connections(99);
+        assert_eq!(s.telegram_connections(), 32);
+        s.set_telegram_connections(16);
+        assert_eq!(s.telegram_connections(), 16);
+    }
+
+    #[test]
+    fn telegram_proxy_accepts_manual_http_and_socks5_with_login() {
+        let mut s = crate::settings::Settings::default();
+        assert!(s.telegram_proxy().unwrap().is_none());
+        s.proxy_mode = 3;
+        s.proxy_host = "127.0.0.1".into();
+        s.proxy_port = "8080".into();
+        s.proxy_kind = crate::settings::ProxyKind::Http;
+        s.proxy_user = "u@ser".into();
+        s.proxy_pass = "p@ss".into();
+        let url = s.telegram_proxy().unwrap().unwrap();
+        assert!(url.starts_with("http://"));
+        let parsed = url::Url::parse(&url).unwrap();
+        assert_eq!(parsed.username(), "u%40ser");
+        let summary = s.telegram_proxy_summary();
+        assert!(summary.contains("HTTP 127.0.0.1:8080"));
+        assert!(summary.contains("login"));
+        assert!(!summary.contains("p@ss") && !summary.contains("u@ser"));
+
+        s.proxy_kind = crate::settings::ProxyKind::Socks5;
+        let url = s.telegram_proxy().unwrap().unwrap();
+        assert!(url.starts_with("socks5://") || url.starts_with("socks5h://"));
+        s.proxy_kind = crate::settings::ProxyKind::Https;
+        assert!(s.telegram_proxy().is_err());
+        s.proxy_kind = crate::settings::ProxyKind::Socks4;
+        assert!(s.telegram_proxy().is_err());
+    }
+
 }

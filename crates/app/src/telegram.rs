@@ -7,19 +7,18 @@
 //! download. Secrets never enter `TelegramSpec`, logs or snapshots.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use base64::Engine as _;
 use mdm_engine::download::{ConnStatus, ConnView, Event, SegmentView, State};
 use mdm_telegram::{
-    ConnState, Config, Handle, Manifest, MAX_MANIFEST_BYTES, Phase as TgPhase, StoredCredential,
+    AuthError, AuthErrorKind, BotCredential, ConnState, Config, Handle, Manifest,
+    MAX_MANIFEST_BYTES, Phase as TgPhase, PreparedProxy, StoredCredential, VerifiedBot,
+    prepare_proxy, verify_bot, verify_session,
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
-
-/// Eight sender pools (one TCP connection each), sharing the bot's authorization key.
-const CONNECTIONS: usize = 8;
 
 /// The persistent half of a Telegram download: the manifest, without any credential. Saved in
 /// `downloads.json` so a restart or resume never needs the original manifest file again.
@@ -34,6 +33,9 @@ pub struct Run {
     url: Url,
     dest: PathBuf,
     limit: Mutex<Option<u64>>,
+    /// Keeps a loopback HTTP-CONNECT bridge alive for the whole download (None for direct or
+    /// native SOCKS5).
+    _proxy: PreparedProxy,
 }
 
 impl Run {
@@ -48,16 +50,21 @@ impl Run {
         manifest: Manifest,
         credential: StoredCredential,
         proxy_url: Option<String>,
+        connections: usize,
         limit: Option<u64>,
     ) -> Result<Self, String> {
+        let prepared = prepare_proxy(proxy_url, rt)?;
         let config = Config {
             credential,
             manifest,
             part_path: mdm_engine::naming::part_path(&dest),
             state_path: mdm_engine::state::state_path(&dest),
             output: dest.clone(),
-            connections: CONNECTIONS,
-            proxy_url,
+            connections: connections.clamp(
+                usize::from(crate::settings::TELEGRAM_CONNECTION_MIN),
+                usize::from(crate::settings::TELEGRAM_CONNECTION_MAX),
+            ),
+            proxy_url: prepared.url.clone(),
             speed_limit: limit.filter(|v| *v > 0),
         };
         let handle = Handle::start(config, rt.clone()).map_err(|e| e.to_string())?;
@@ -66,6 +73,7 @@ impl Run {
             url,
             dest,
             limit: Mutex::new(limit.filter(|v| *v > 0)),
+            _proxy: prepared,
         })
     }
 
@@ -158,6 +166,151 @@ impl Run {
 
     pub fn speed_limit(&self) -> Option<u64> {
         *self.limit.lock().unwrap()
+    }
+}
+
+/// The result of a "Test connection" run, polled by the settings UI.
+#[derive(Clone)]
+pub enum BotCheckResult {
+    Idle,
+    Testing,
+    Ok {
+        username: String,
+        /// The derived session when a bot login ran; None when a saved session was only
+        /// checked with getMe.
+        session: Option<StoredCredential>,
+    },
+    Failed {
+        title: String,
+        message: String,
+    },
+}
+
+/// One in-flight "Test connection" check. It logs in on an in-memory session only when typed
+/// credentials are tested; a cached or legacy session is checked with getMe only.
+#[derive(Clone)]
+pub struct BotCheck {
+    state: Arc<Mutex<BotCheckResult>>,
+}
+
+impl Default for BotCheck {
+    fn default() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(BotCheckResult::Idle)),
+        }
+    }
+}
+
+fn blocking_check<F>(fut: F) -> Result<(String, Option<StoredCredential>), AuthError>
+where
+    F: std::future::Future<Output = Result<VerifiedBot, AuthError>>,
+{
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| AuthError {
+            kind: AuthErrorKind::Other,
+            message: "Could not start a network check.".into(),
+            wait_seconds: None,
+        })?;
+    let verified = rt.block_on(fut)?;
+    Ok((verified.username, Some(verified.session)))
+}
+
+fn blocking_session<F>(fut: F) -> Result<(String, Option<StoredCredential>), AuthError>
+where
+    F: std::future::Future<Output = Result<String, AuthError>>,
+{
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| AuthError {
+            kind: AuthErrorKind::Other,
+            message: "Could not start a network check.".into(),
+            wait_seconds: None,
+        })?;
+    let username = rt.block_on(fut)?;
+    Ok((username, None))
+}
+
+impl BotCheck {
+    pub fn state(&self) -> BotCheckResult {
+        self.state.lock().unwrap().clone()
+    }
+
+    pub fn reset(&self) {
+        *self.state.lock().unwrap() = BotCheckResult::Idle;
+    }
+
+    fn finish(&self, result: Result<(String, Option<StoredCredential>), AuthError>, ctx: &egui::Context) {
+        let next = match result {
+            Ok((username, session)) => BotCheckResult::Ok { username, session },
+            Err(e) => BotCheckResult::Failed {
+                title: e.category_label().to_owned(),
+                message: e.message,
+            },
+        };
+        *self.state.lock().unwrap() = next;
+        ctx.request_repaint();
+    }
+
+    /// Tests typed credentials with one bot login on an in-memory session (no session file,
+    /// no messages). On success the derived session is kept in the result until the dialog
+    /// saves it into the keychain-backed settings.
+    pub fn test_bot(&self, credential: BotCredential, proxy_url: Option<String>, ctx: &egui::Context) {
+        *self.state.lock().unwrap() = BotCheckResult::Testing;
+        let state = self.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = blocking_check(verify_bot(&credential, proxy_url));
+            state.finish(result, &ctx);
+        });
+    }
+
+    /// Tests a saved session with getMe only (no new login).
+    pub fn test_session(&self, session: StoredCredential, proxy_url: Option<String>, ctx: &egui::Context) {
+        *self.state.lock().unwrap() = BotCheckResult::Testing;
+        let state = self.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = blocking_session(verify_session(&session, proxy_url));
+            state.finish(result, &ctx);
+        });
+    }
+}
+
+/// One pending background bot login for starting a download. The result arrives on a channel
+/// polled by the app loop; no session file is created.
+pub struct PendingLogin {
+    pub id: u64,
+    pub account_id: u64,
+    pub show: bool,
+    pub credential: BotCredential,
+    pub rx: std::sync::mpsc::Receiver<Result<VerifiedBot, String>>,
+}
+
+/// Logs in on a background thread using the same proxy selection as downloads, returning a
+/// channel with the derived session (or a category-prefixed error).
+pub fn login_async(credential: BotCredential, proxy_url: Option<String>) -> PendingLogin {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let account_cred = credential.clone();
+    std::thread::spawn(move || {
+        let out = blocking_check(verify_bot(&credential, proxy_url));
+        let mapped = match out {
+            Ok((username, session)) => match session {
+                Some(session) => Ok(VerifiedBot { username, session }),
+                None => Err("Telegram login returned no session".to_owned()),
+            },
+            Err(e) => Err(format!("{}: {}", e.category_label(), e.message)),
+        };
+        let _ = tx.send(mapped);
+    });
+    PendingLogin {
+        id: 0,
+        account_id: 0,
+        show: false,
+        credential: account_cred,
+        rx,
     }
 }
 

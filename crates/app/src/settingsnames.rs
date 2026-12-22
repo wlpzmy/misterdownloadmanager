@@ -336,6 +336,11 @@ pub const NAMES: &[(&str, &str, How)] = &[
         How::Unit(Unit::Count, None),
     ),
     (
+        "telegram_connections",
+        crate::i18n::mark("Telegram download connections"),
+        How::Unit(Unit::Count, None),
+    ),
+    (
         "retry_failed",
         crate::i18n::mark("Retries when a download fails:"),
         How::Unit(Unit::Count, Some(crate::i18n::mark("Off"))),
