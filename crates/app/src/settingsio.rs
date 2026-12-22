@@ -1797,6 +1797,12 @@ mod tests {
                 secret: "S3CRET-debrid".into(),
                 ..Default::default()
             }],
+            telegram_accounts: vec![crate::settings::TelegramAccount {
+                id: 1,
+                enabled: true,
+                name: "bot".into(),
+                secret: "S3CRET-telegram".into(),
+            }],
             torrent_extra_trackers: vec!["https://t.test/announce?passkey=S3CRET-pk".into()],
             torrent_banned: vec!["203.0.113.9".into()],
             torrent_excluded: vec!["*.lnk".into()],
