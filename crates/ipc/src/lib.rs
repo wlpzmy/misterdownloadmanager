@@ -38,6 +38,9 @@ pub struct Command {
     pub later: bool,
     /// `/n`: silent — no Download File Info dialog.
     pub silent: bool,
+    /// `/k`: for a split Telegram batch, keep the part files after the verified merge
+    /// (default: remove them once the joined file is in place).
+    pub keep_parts: bool,
     /// `/s`: start the main queue.
     pub start_queue: bool,
     /// From the browser: request context to reuse.
@@ -1183,6 +1186,24 @@ fn show_name(w: &str) -> String {
     lower
 }
 
+/// A bare t.me / telegram.me URL handed to MDM (message link), so an OS/browser association or
+/// second launch passes it through like a magnet link. The Telegram module validates the exact
+/// message-link shape and reports a clear error for channel roots or invite links.
+fn is_telegram_message_url(text: &str) -> bool {
+    let Ok(url) = url::Url::parse(text) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    url.host_str().is_some_and(|h| {
+        matches!(
+            h.to_ascii_lowercase().as_str(),
+            "t.me" | "www.t.me" | "telegram.me" | "www.telegram.me"
+        )
+    })
+}
+
 /// Parse IDM's command line: `/d URL [/p dir] [/f name] [/a] [/n] [/q] [/s]` (case-insensitive;
 /// `-d` also accepted). Returns None when there is nothing to do.
 pub fn parse_args(args: &[String]) -> Option<Command> {
@@ -1197,6 +1218,7 @@ pub fn parse_args(args: &[String]) -> Option<Command> {
             "f" => cmd.name = it.next().cloned(),
             "a" => cmd.later = true,
             "n" => cmd.silent = true,
+            "k" => cmd.keep_parts = true,
             "s" => cmd.start_queue = true,
             "q" | "h" => {}
             "exit" => cmd.exit = true,
@@ -1216,7 +1238,8 @@ pub fn parse_args(args: &[String]) -> Option<Command> {
                         || lower.ends_with(".tgdl.json")
                 }
                 || a.get(..5)
-                    .is_some_and(|s| s.eq_ignore_ascii_case("tgdl:")) =>
+                    .is_some_and(|s| s.eq_ignore_ascii_case("tgdl:"))
+                || is_telegram_message_url(a) =>
             {
                 cmd.url = Some(a.clone());
             }
@@ -1258,6 +1281,10 @@ mod tests {
         assert_eq!(c.url.as_deref(), Some("tgdl://download?manifest=abc"));
         let c = parse_args(&[r"C:\dl\x.TGMANIFEST.JSON".into()]).unwrap();
         assert_eq!(c.url.as_deref(), Some(r"C:\dl\x.TGMANIFEST.JSON"));
+        let c = parse_args(&["https://t.me/yfqh06/2227".into()]).unwrap();
+        assert_eq!(c.url.as_deref(), Some("https://t.me/yfqh06/2227"));
+        let c = parse_args(&["https://t.me/c/1305510420/42".into()]).unwrap();
+        assert_eq!(c.url.as_deref(), Some("https://t.me/c/1305510420/42"));
         assert!(parse_args(&["stray".into()]).is_none());
         let c = parse_args(&["/show".into(), "Options:Connection".into()]).unwrap();
         assert_eq!(c.show.as_deref(), Some("options:connection"));

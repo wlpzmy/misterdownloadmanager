@@ -596,13 +596,19 @@ fn build_chunks(manifest: &Manifest) -> Result<Vec<Chunk>, String> {
     Ok(chunks)
 }
 
-/// Round a tail chunk's `upload.getFile` limit up to Telegram's required 4096-byte
-/// alignment. Clamp to the 4096-aligned ceiling of the document tail and to
-/// `CHUNK_SIZE`; the caller truncates any extra returned bytes to the chunk length.
+/// Round a tail chunk's `upload.getFile` limit up to Telegram's accepted step:
+/// a power-of-two multiple of 4096, capped at `CHUNK_SIZE` (512 KiB). Telegram
+/// rejects arbitrary 4096 multiples such as 123*4096 or 124*4096 with LIMIT_INVALID.
+/// The server returns only bytes up to the document end, and the caller truncates
+/// any extra returned bytes to the chunk length.
 fn aligned_request_limit(chunk_len: u32, bytes_to_eof: u64) -> u32 {
-    let chunk_aligned = u64::from(chunk_len).div_ceil(LIMIT_ALIGN) * LIMIT_ALIGN;
-    let eof_aligned = bytes_to_eof.div_ceil(LIMIT_ALIGN) * LIMIT_ALIGN;
-    chunk_aligned.min(eof_aligned).min(CHUNK_SIZE) as u32
+    debug_assert!(bytes_to_eof >= u64::from(chunk_len));
+    let need = u64::from(chunk_len.max(1));
+    let mut limit = LIMIT_ALIGN;
+    while limit < need && limit < CHUNK_SIZE {
+        limit *= 2;
+    }
+    limit.min(CHUNK_SIZE) as u32
 }
 
 /// Accept a response of at least `chunk_len` bytes (up to the aligned request limit)
@@ -796,7 +802,11 @@ async fn run_inner(config: &Config, shared: &Arc<Shared>) -> Result<Flow, String
     }
 
     shared.set_phase(Phase::Verifying);
-    shared.push_event("Verifying SHA-256");
+    if config.manifest.sha256.is_empty() {
+        shared.push_event("Verifying size (source has no SHA-256)");
+    } else {
+        shared.push_event("Verifying SHA-256");
+    }
     let part_path = config.part_path.clone();
     let expected = config.manifest.sha256.clone();
     let total = config.manifest.size;
@@ -836,7 +846,11 @@ async fn run_inner(config: &Config, shared: &Arc<Shared>) -> Result<Flow, String
             c.state = ConnState::Finished;
         }
     }
-    shared.push_event("Done (SHA-256 verified)");
+    if config.manifest.sha256.is_empty() {
+        shared.push_event("Done (size verified; source has no SHA-256)");
+    } else {
+        shared.push_event("Done (SHA-256 verified)");
+    }
     Ok(Flow::Done)
 }
 
@@ -848,6 +862,9 @@ fn verify_file(part: &Path, total: u64, expected: &str) -> Result<(), String> {
         .len();
     if len != total {
         return Err(format!("part file is {len} bytes instead of {total}"));
+    }
+    if expected.is_empty() {
+        return Ok(());
     }
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1024 * 1024];
@@ -1278,11 +1295,16 @@ mod tests {
         let chunk = &chunks[0];
         assert_eq!(chunk.len, 5000);
 
-        // 5000-byte tail must ask Telegram for a 4096-aligned 8192-byte limit.
+        // 5000-byte tail must ask Telegram for the next power-of-two multiple of 4096: 8192.
         let request_limit = aligned_request_limit(chunk.len, 5000);
         assert_eq!(request_limit, 8192);
         assert_eq!(aligned_request_limit(4096, 4096), 4096);
         assert_eq!(aligned_request_limit(1, 1), 4096);
+        // A 1.9GB segment's 504,576-byte tail must ask for 524,288 bytes; Telegram
+        // refused 507,904 (124*4096) and 503,808 (123*4096) with LIMIT_INVALID.
+        assert_eq!(aligned_request_limit(504_576, 504_576), 524_288);
+        assert_eq!(aligned_request_limit(262_144, 262_144), 262_144);
+        assert_eq!(aligned_request_limit(262_145, 262_145), 524_288);
         assert_eq!(
             aligned_request_limit(CHUNK_SIZE as u32, 10 * 1024 * 1024),
             CHUNK_SIZE as u32

@@ -2063,6 +2063,11 @@ pub struct App {
     refetching: Vec<(u64, std::sync::mpsc::Receiver<std::io::Result<u64>>)>,
     /// Telegram tasks waiting for a one-time bot login before their download can start.
     telegram_logins: Vec<crate::telegram::PendingLogin>,
+    /// t.me message links being resolved on a background thread, with the Add command that
+    /// queued each one. The manifest is added once the resolution answers.
+    telegram_links: Vec<(crate::telegram::PendingLink, ipc::Command)>,
+    /// Split-file t.me link lists being resolved on a background thread, with their Add command.
+    telegram_batches: Vec<(crate::telegram::PendingBatch, ipc::Command)>,
     /// Deleted downloads' files, deleted beside the window (#1170).
     deleter: crate::deleter::Deleter,
     /// Finished files looked at beside the window for the duplicate check, the adds waiting.
@@ -3389,6 +3394,8 @@ impl App {
             tests_resumed: false,
             refetching: Vec::new(),
             telegram_logins: Vec::new(),
+            telegram_links: Vec::new(),
+            telegram_batches: Vec::new(),
             deleter: {
                 // A file that couldn't go is said in the notice: drawn when it is told.
                 let ctx = ctx.clone();
@@ -4468,11 +4475,27 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
-    /// Adds a manifest from a `tgdl://` deep link or a local `*.tgmanifest.json` path, then
-    /// queues or starts it like any Add URL. The manifest has no credential; the URL stored on
-    /// the row is a stable `tgdl://manifest/<sha256>` (no inline payload or local path).
+    /// Adds a Telegram download from a `tgdl://` deep link, a local `*.tgmanifest.json` path,
+    /// or a public/private t.me message link. Message links are resolved with the saved
+    /// Telegram session on a background thread; the manifest carries no credential.
     fn add_telegram_link(&mut self, input: &str, cmd: &ipc::Command, ctx: &egui::Context) {
-        let _ = ctx;
+        if mdm_telegram::looks_like_link_list(input) {
+            self.queue_telegram_batch(input, cmd, ctx);
+            return;
+        }
+        if mdm_telegram::TelegramLink::parse(input).is_ok() {
+            self.queue_telegram_message_link(input, cmd, ctx);
+            return;
+        }
+        if mdm_telegram::looks_like_telegram_url(input) {
+            let err = mdm_telegram::TelegramLink::parse(input)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "Invalid Telegram message link".to_owned());
+            tracing::info!("telegram message link refused: {err}");
+            crate::dialogs::tell("Mister Download Manager", err);
+            return;
+        }
         let manifest = match crate::telegram::manifest_from_input(input) {
             Ok(manifest) => manifest,
             Err(err) => {
@@ -4488,6 +4511,312 @@ impl App {
                 return;
             }
         };
+        self.add_telegram_manifest(manifest, url, cmd);
+    }
+
+    /// Starts resolving one t.me message link with the first usable Telegram account and the
+    /// same proxy selection a Telegram download uses.
+    fn queue_telegram_message_link(
+        &mut self,
+        input: &str,
+        cmd: &ipc::Command,
+        ctx: &egui::Context,
+    ) {
+        let Some(credential) = self
+            .settings
+            .telegram_session_account()
+            .and_then(|(_, account)| account.credential())
+        else {
+            crate::dialogs::tell(
+                "Mister Download Manager",
+                "No Telegram credentials are configured. Add API ID, API Hash and bot token in the Telegram settings.".to_owned(),
+            );
+            return;
+        };
+        let proxy = match self.settings.telegram_proxy() {
+            Ok(proxy) => proxy,
+            Err(err) => {
+                crate::dialogs::tell("Mister Download Manager", err);
+                return;
+            }
+        };
+        let pending = crate::telegram::resolve_link_async(input.trim().to_owned(), credential, proxy);
+        self.telegram_links.push((pending, cmd.clone()));
+        tracing::info!("telegram message link: resolving");
+        ctx.request_repaint_after(Duration::from_millis(200));
+    }
+
+    /// Validates and resolves a pasted list of Telegram segment links (one per line, or space
+    /// separated when a single-line edit box joined pasted newlines). The manifest item is only
+    /// created after every link resolves and the part order/missing-part checks pass.
+    fn queue_telegram_batch(&mut self, input: &str, cmd: &ipc::Command, ctx: &egui::Context) {
+        let links = match mdm_telegram::parse_link_list(input) {
+            Ok(links) => links,
+            Err(err) => {
+                tracing::info!("telegram batch refused: {err}");
+                crate::dialogs::tell("Mister Download Manager", err);
+                return;
+            }
+        };
+        if links.len() < 2 {
+            self.queue_telegram_message_link(&links[0].canonical_url(), cmd, ctx);
+            return;
+        }
+        let Some(credential) = self
+            .settings
+            .telegram_session_account()
+            .and_then(|(_, account)| account.credential())
+        else {
+            crate::dialogs::tell(
+                "Mister Download Manager",
+                "No Telegram credentials are configured. Add API ID, API Hash and bot token in the Telegram settings.".to_owned(),
+            );
+            return;
+        };
+        let proxy = match self.settings.telegram_proxy() {
+            Ok(proxy) => proxy,
+            Err(err) => {
+                crate::dialogs::tell("Mister Download Manager", err);
+                return;
+            }
+        };
+        let inputs: Vec<String> = links.iter().map(|l| l.canonical_url()).collect();
+        let pending = crate::telegram::resolve_batch_async(inputs, credential, proxy);
+        self.telegram_batches.push((pending, cmd.clone()));
+        tracing::info!("telegram batch: resolving {} links", links.len());
+        ctx.request_repaint_after(Duration::from_millis(200));
+    }
+
+    /// Polls background resolution of link lists; validates part names/order and adds one batch
+    /// item, or tells the person exactly what is wrong with the paste.
+    fn poll_telegram_batches(&mut self, ctx: &egui::Context) {
+        if self.telegram_batches.is_empty() {
+            return;
+        }
+        let mut still = Vec::new();
+        let mut ready = Vec::new();
+        for (pending, cmd) in std::mem::take(&mut self.telegram_batches) {
+            match pending.rx.try_recv() {
+                Ok(result) => ready.push((cmd, result)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => still.push((pending, cmd)),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => ready.push((
+                    cmd,
+                    Err("Telegram batch link resolution stopped unexpectedly".to_owned()),
+                )),
+            }
+        }
+        self.telegram_batches = still;
+        for (cmd, result) in ready {
+            match result {
+                Ok(resolved) => self.add_telegram_batch_manifest(resolved, &cmd),
+                Err(err) => {
+                    tracing::info!("telegram batch refused: {err}");
+                    crate::dialogs::tell("Mister Download Manager", err);
+                }
+            }
+        }
+        if !self.telegram_batches.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+    }
+
+    /// Adds a resolved split-file batch as one item: all parts download concurrently, then merge
+    /// in link order. The part-file cleanup choice and optional SHA-256 come from the Add command.
+    fn add_telegram_batch_manifest(
+        &mut self,
+        resolved: Vec<mdm_telegram::ResolvedLink>,
+        cmd: &ipc::Command,
+    ) {
+        if resolved.len() < 2 {
+            crate::dialogs::tell(
+                "Mister Download Manager",
+                "A Telegram batch needs at least two links".to_owned(),
+            );
+            return;
+        }
+        let names: Vec<String> = resolved
+            .iter()
+            .map(|r| r.manifest.name.clone())
+            .collect();
+        let naming = match mdm_telegram::validate_batch_names(&names, cmd.name.as_deref()) {
+            Ok(naming) => naming,
+            Err(err) => {
+                tracing::info!("telegram batch refused: {err}");
+                crate::dialogs::tell("Mister Download Manager", err);
+                return;
+            }
+        };
+        let cleaned = mdm_engine::naming::sanitize(&naming.final_name);
+        let final_name = if cleaned.trim().is_empty() {
+            "telegram-merged".to_owned()
+        } else {
+            cleaned
+        };
+        let first_url = match url::Url::parse(&resolved[0].link.canonical_url()) {
+            Ok(url) => url,
+            Err(err) => {
+                crate::dialogs::tell(
+                    "Mister Download Manager",
+                    format!("Cannot build Telegram task address: {err}"),
+                );
+                return;
+            }
+        };
+        let category = cmd
+            .category
+            .as_deref()
+            .and_then(|k| Category::all().into_iter().find(|c| c.key() == k))
+            .unwrap_or_else(|| Category::of_download(&final_name, first_url.as_str(), cmd));
+        let dir = cmd
+            .dir
+            .clone()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.settings.save_dir(category, &self.downloads));
+        let mut used = std::collections::HashSet::new();
+        let mut parts = Vec::with_capacity(resolved.len());
+        let mut total: u64 = 0;
+        for (i, r) in resolved.iter().enumerate() {
+            let cleaned = mdm_engine::naming::sanitize(&r.manifest.name);
+            let name = if cleaned.trim().is_empty() {
+                format!("telegram-part-{:03}.bin", i + 1)
+            } else {
+                cleaned
+            };
+            let dest = crate::telegram::planned_path(&dir, &name, &mut used);
+            total = total.saturating_add(r.manifest.size);
+            parts.push(crate::telegram::TelegramBatchPart {
+                url: r.link.canonical_url(),
+                dest,
+                manifest: r.manifest.clone(),
+            });
+        }
+        let output = crate::telegram::planned_path(&dir, &final_name, &mut used);
+        let expected_sha256 = match add_checksum(cmd) {
+            Ok(Some(hash)) if hash.algo == mdm_engine::verify::Algo::Sha256 => {
+                Some(hash.value.iter().map(|b| format!("{b:02x}")).collect())
+            }
+            _ => None,
+        };
+        let delete_parts = !cmd.keep_parts;
+        let mut combined_parts = Vec::new();
+        let mut offset = 0u64;
+        for r in &resolved {
+            for p in &r.manifest.parts {
+                let mut p = p.clone();
+                p.start = offset;
+                p.length = p.file_size;
+                offset = offset.saturating_add(p.file_size);
+                combined_parts.push(p);
+            }
+        }
+        let combined = mdm_telegram::Manifest {
+            version: mdm_telegram::VERSION,
+            name: final_name.clone(),
+            size: total,
+            sha256: expected_sha256.clone().unwrap_or_default(),
+            parts: combined_parts,
+        };
+        let description = format!(
+            "Telegram batch ({} parts, {} bytes{})",
+            parts.len(),
+            total,
+            if delete_parts { "" } else { ", keep parts" }
+        );
+        let mut context = cmd.clone();
+        context.url = None;
+        let queue = cmd
+            .queue
+            .as_deref()
+            .and_then(|n| self.queues.iter().position(|q| q.name == n))
+            .unwrap_or(0);
+        let later = cmd.later || self.settings.only_add_to_queue;
+        let id = self.push_item(
+            first_url,
+            output.clone(),
+            category,
+            description,
+            Some(total),
+            None,
+            context,
+            "Telegram",
+        );
+        let batch = crate::telegram::TelegramBatchSpec {
+            parts,
+            output,
+            final_name,
+            delete_parts,
+            expected_sha256,
+        };
+        if let Some(item) = self.item(id) {
+            item.telegram = Some(crate::telegram::TelegramSpec {
+                manifest: combined,
+                batch: Some(batch),
+            });
+            item.size = Some(total);
+            item.number_at_start = false;
+        }
+        self.dirty = true;
+        tracing::info!(
+            "download {id}: Telegram batch added ({} parts, {total} bytes, delete_parts={delete_parts})",
+            resolved.len()
+        );
+        if later {
+            self.queues[queue].items.push(id);
+        } else {
+            self.start(id, true);
+        }
+    }
+
+    /// Takes finished t.me link resolutions: adds the resulting manifest through the normal
+    /// Telegram task path, or tells the person why the message could not be resolved.
+    fn poll_telegram_links(&mut self, ctx: &egui::Context) {
+        if self.telegram_links.is_empty() {
+            return;
+        }
+        let mut still = Vec::new();
+        let mut ready = Vec::new();
+        for (pending, cmd) in std::mem::take(&mut self.telegram_links) {
+            match pending.rx.try_recv() {
+                Ok(result) => ready.push((pending.input, cmd, result)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => still.push((pending, cmd)),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => ready.push((
+                    pending.input,
+                    cmd,
+                    Err("Telegram link resolution stopped unexpectedly".to_owned()),
+                )),
+            }
+        }
+        self.telegram_links = still;
+        for (_input, cmd, result) in ready {
+            match result {
+                Ok(resolved) => {
+                    let link = resolved.link.canonical_url();
+                    match url::Url::parse(&link) {
+                        Ok(url) => self.add_telegram_manifest(resolved.manifest, url, &cmd),
+                        Err(err) => crate::dialogs::tell(
+                            "Mister Download Manager",
+                            format!("Cannot build Telegram task address: {err}"),
+                        ),
+                    }
+                }
+                Err(err) => {
+                    tracing::info!("telegram message link refused: {err}");
+                    crate::dialogs::tell("Mister Download Manager", err);
+                }
+            }
+        }
+        if !self.telegram_links.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+    }
+
+    /// Queues or starts an already-resolved Telegram manifest, reusing the normal Add path.
+    fn add_telegram_manifest(
+        &mut self,
+        manifest: mdm_telegram::Manifest,
+        url: url::Url,
+        cmd: &ipc::Command,
+    ) {
         let cleaned = mdm_engine::naming::sanitize(&manifest.name);
         let name = if cleaned.trim().is_empty() {
             "telegram-file".to_owned()
@@ -4517,19 +4846,24 @@ impl App {
         let size = manifest.size;
         let parts = manifest.parts.len();
         let sha = manifest.sha256.clone();
+        let description = if sha.is_empty() {
+            format!("Telegram link ({parts} part(s), {size} bytes)")
+        } else {
+            format!("Telegram manifest ({parts} part(s), SHA-256 {sha})")
+        };
         let later = cmd.later || self.settings.only_add_to_queue;
         let id = self.push_item(
             url,
             dest,
             category,
-            format!("Telegram manifest ({parts} part(s), SHA-256 {sha})"),
+            description,
             Some(size),
             None,
             context,
             "Telegram",
         );
         if let Some(item) = self.item(id) {
-            item.telegram = Some(crate::telegram::TelegramSpec { manifest });
+            item.telegram = Some(crate::telegram::TelegramSpec { manifest, batch: None });
             item.size = Some(size);
             item.number_at_start = true;
         }
@@ -6758,7 +7092,7 @@ impl App {
                 self.start(id, true);
             }
         } else {
-            self.open_file_info(dialogs::NewUrl { url, login: None }, cmd, ctx);
+            self.open_file_info(dialogs::NewUrl { url, login: None, batch: None }, cmd, ctx);
         }
     }
 
@@ -11406,16 +11740,33 @@ impl App {
         let limit = own.or(limit);
         let rt = self.rt.clone();
         let _guard = rt.enter();
-        match crate::telegram::Run::start(
-            &rt,
-            url,
-            dest,
-            spec.manifest,
-            credential,
-            proxy,
-            self.settings.telegram_connections(),
-            limit,
-        ) {
+        let connections = self.settings.telegram_connections();
+        let crate::telegram::TelegramSpec { manifest, batch } = spec;
+        let started = if let Some(batch) = batch {
+            crate::telegram::BatchRun::start(
+                &rt,
+                url,
+                batch,
+                credential,
+                proxy,
+                connections,
+                limit,
+            )
+            .map(model::Job::TelegramBatch)
+        } else {
+            crate::telegram::Run::start(
+                &rt,
+                url,
+                dest,
+                manifest,
+                credential,
+                proxy,
+                connections,
+                limit,
+            )
+            .map(model::Job::Telegram)
+        };
+        match started {
             Ok(job) => {
                 let Some(item) = self.item(id) else { return };
                 item.note(if item.downloaded > 0 {
@@ -11423,7 +11774,7 @@ impl App {
                 } else {
                     crate::i18n::t("Started")
                 });
-                item.live = Some(Live::new(model::Job::Telegram(job), item.downloaded));
+                item.live = Some(Live::new(job, item.downloaded));
                 item.status = Status::Downloading;
                 item.error = None;
                 item.last_try = Some(model::now_stamp());
@@ -15064,6 +15415,8 @@ impl App {
     /// Pull engine progress into the rows; open "Download complete" when one finishes.
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_telegram_logins(ctx);
+        self.poll_telegram_links(ctx);
+        self.poll_telegram_batches(ctx);
         self.poll_moves();
         self.poll_part_moves();
         self.poll_dragged_out();
@@ -18648,6 +19001,7 @@ impl App {
                     Pending::Url(dialogs::NewUrl {
                         url: new.url.clone(),
                         login: new.login.clone(),
+                        batch: None,
                     })
                 }) {
                     self.open_file_info(new, Default::default(), ctx);
@@ -20087,11 +20441,21 @@ impl App {
 
     /// An address Add URL gave, as any download: the duplicate check, then Download File Info.
     fn open_added_url(&mut self, new: dialogs::NewUrl, ctx: &egui::Context) {
+        if let Some(batch) = &new.batch {
+            let text = batch
+                .iter()
+                .map(|u| u.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.add_telegram_link(&text, &Default::default(), ctx);
+            return;
+        }
         let url = new.url.clone();
         if self.duplicate_gate(&url, None, || {
             Pending::Url(dialogs::NewUrl {
                 url: new.url.clone(),
                 login: new.login.clone(),
+                batch: None,
             })
         }) {
             self.open_file_info(new, Default::default(), ctx);
@@ -23417,6 +23781,10 @@ impl App {
                     Some(i.id)
                 }
                 Some(model::Job::Telegram(t)) => {
+                    t.cancel();
+                    Some(i.id)
+                }
+                Some(model::Job::TelegramBatch(t)) => {
                     t.cancel();
                     Some(i.id)
                 }
@@ -28470,6 +28838,7 @@ mod start_disk_tests {
                 dialogs::NewUrl {
                     url: address(name),
                     login: None,
+                    batch: None,
                 },
                 context,
                 &ctx,
@@ -28545,6 +28914,7 @@ mod start_disk_tests {
                 dialogs::NewUrl {
                     url: address(path),
                     login: None,
+                    batch: None,
                 },
                 context,
                 &ctx,

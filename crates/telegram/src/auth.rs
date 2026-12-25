@@ -117,7 +117,7 @@ fn classify_rpc(code: i32, name: &str, value: Option<u32>) -> AuthError {
     }
 }
 
-fn classify(err: &InvocationError) -> AuthError {
+pub(crate) fn classify(err: &InvocationError) -> AuthError {
     match err {
         InvocationError::Rpc(r) => classify_rpc(r.code, &r.name, r.value),
         InvocationError::Io(_) => {
@@ -138,7 +138,7 @@ fn classify(err: &InvocationError) -> AuthError {
     }
 }
 
-async fn spawn_client(
+pub(crate) async fn spawn_client(
     session: Arc<MemorySession>,
     api_id: i32,
     proxy_url: Option<String>,
@@ -168,6 +168,41 @@ async fn spawn_client(
         let _ = runner.run().await;
     });
     Ok((client, task, prepared))
+}
+
+/// Builds a memory session from a saved credential and opens a grammers client.
+/// The caller must abort the returned task when finished; the prepared proxy stays alive
+/// only while held by the caller.
+pub(crate) async fn connect_stored(
+    credential: &StoredCredential,
+    proxy_url: Option<String>,
+) -> Result<(Client, tokio::task::JoinHandle<()>, crate::proxy::PreparedProxy), AuthError> {
+    credential
+        .validate()
+        .map_err(|e| AuthError::invalid(e.to_string()))?;
+    let auth_key = credential
+        .auth_key()
+        .map_err(|_| AuthError::invalid("Saved session key is invalid."))?;
+    let ipv4: Ipv4Addr = credential
+        .ip
+        .parse()
+        .map_err(|_| AuthError::invalid("Saved session endpoint is invalid."))?;
+    let session = Arc::new(MemorySession::default());
+    session
+        .set_home_dc_id(credential.dc_id)
+        .await
+        .map_err(|_| AuthError::other("Could not prepare the session."))?;
+    let dc = DcOption {
+        id: credential.dc_id,
+        ipv4: SocketAddrV4::new(ipv4, credential.port),
+        ipv6: SocketAddrV6::new(ipv4.to_ipv6_mapped(), credential.port, 0, 0),
+        auth_key: Some(*auth_key.bytes()),
+    };
+    session
+        .set_dc_option(&dc)
+        .await
+        .map_err(|_| AuthError::other("Could not prepare the session."))?;
+    spawn_client(session, credential.api_id, proxy_url).await
 }
 
 fn username_of(user: &grammers_client::peer::User) -> String {
@@ -242,32 +277,7 @@ pub async fn verify_session(
     credential: &StoredCredential,
     proxy_url: Option<String>,
 ) -> Result<String, AuthError> {
-    credential
-        .validate()
-        .map_err(|e| AuthError::invalid(e.to_string()))?;
-    let auth_key = credential
-        .auth_key()
-        .map_err(|_| AuthError::invalid("Saved session key is invalid."))?;
-    let ipv4: Ipv4Addr = credential
-        .ip
-        .parse()
-        .map_err(|_| AuthError::invalid("Saved session endpoint is invalid."))?;
-    let session = Arc::new(MemorySession::default());
-    session
-        .set_home_dc_id(credential.dc_id)
-        .await
-        .map_err(|_| AuthError::other("Could not prepare the session."))?;
-    let dc = DcOption {
-        id: credential.dc_id,
-        ipv4: SocketAddrV4::new(ipv4, credential.port),
-        ipv6: SocketAddrV6::new(ipv4.to_ipv6_mapped(), credential.port, 0, 0),
-        auth_key: Some(*auth_key.bytes()),
-    };
-    session
-        .set_dc_option(&dc)
-        .await
-        .map_err(|_| AuthError::other("Could not prepare the session."))?;
-    let (client, task, _prepared) = spawn_client(session, credential.api_id, proxy_url).await?;
+    let (client, task, _prepared) = connect_stored(credential, proxy_url).await?;
     let result = tokio::time::timeout(AUTH_TIMEOUT, async {
         let me = client.get_me().await.map_err(|e| classify(&e))?;
         Ok::<String, AuthError>(username_of(&me))

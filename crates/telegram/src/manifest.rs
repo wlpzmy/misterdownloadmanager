@@ -23,7 +23,9 @@ pub struct Manifest {
     pub name: String,
     /// Total file size: the sum of every part's `length`.
     pub size: u64,
-    /// Lowercase hex SHA-256 of the assembled file.
+    /// Lowercase hex SHA-256 of the assembled file, or an empty string when the source does
+    /// not provide one before download (for example a t.me message link). An empty hash skips
+    /// the final checksum comparison; the downloader still checks the exact byte count.
     pub sha256: String,
     pub parts: Vec<Part>,
 }
@@ -96,8 +98,13 @@ impl Manifest {
             return Err(ManifestError::Invalid("unsupported manifest version".into()));
         }
         validate_name(&self.name)?;
-        if self.sha256.len() != 64 || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(ManifestError::Invalid("sha256 must be 64 hex digits".into()));
+        if !self.sha256.is_empty()
+            && (self.sha256.len() != 64
+                || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(ManifestError::Invalid(
+                "sha256 must be empty or 64 hex digits".into(),
+            ));
         }
         if self.parts.is_empty() {
             return Err(ManifestError::Invalid("manifest has no parts".into()));
@@ -241,6 +248,18 @@ mod tests {
         let mut changed = m.clone();
         changed.parts[1].start = 8192;
         assert_ne!(m.fingerprint(), changed.fingerprint());
+    }
+
+    #[test]
+    fn manifest_accepts_an_unknown_hash_but_rejects_malformed_hashes() {
+        let base = sample_json().replace(&"AB".repeat(32), "");
+        let m = Manifest::from_bytes(base.as_bytes()).unwrap();
+        assert!(m.sha256.is_empty());
+        assert_eq!(m.fingerprint(), Manifest::from_bytes(base.as_bytes()).unwrap().fingerprint());
+        let short = sample_json().replace(&"AB".repeat(32), "abcd");
+        assert!(Manifest::from_bytes(short.as_bytes()).is_err());
+        let spaced = sample_json().replace(&"AB".repeat(32), &format!(" {} ", "ab".repeat(32)));
+        assert!(Manifest::from_bytes(spaced.as_bytes()).is_err());
     }
 
     #[test]

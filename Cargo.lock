@@ -5197,6 +5197,7 @@ dependencies = [
  "security-framework",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "skrifa",
  "tempfile",
  "tokio",

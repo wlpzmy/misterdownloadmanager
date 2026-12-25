@@ -2039,6 +2039,25 @@ pub struct AddUrl {
 pub struct NewUrl {
     pub url: Url,
     pub login: Option<(String, String)>,
+    /// A pasted list of Telegram message links (one per line, or space-separated after a
+    /// single-line box joins newlines): handed to the Telegram batch path instead of an
+    /// ordinary HTTP download.
+    pub batch: Option<Vec<Url>>,
+}
+
+/// Recognises two or more t.me message links pasted into Add URL. Returns None for an ordinary
+/// single address or when any token is not a valid Telegram message link.
+pub fn telegram_batch_addresses(address: &str) -> Option<Vec<Url>> {
+    let tokens: Vec<&str> = address.split_whitespace().collect();
+    if tokens.len() < 2 {
+        return None;
+    }
+    let mut urls = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        let link = mdm_telegram::TelegramLink::parse(token).ok()?;
+        urls.push(Url::parse(&link.canonical_url()).ok()?);
+    }
+    Some(urls)
 }
 
 impl AddUrl {
@@ -2126,7 +2145,7 @@ impl AddUrl {
                 && crate::edition::refused(url.as_str()).is_none()
                 && (mdm_engine::supported(&url) || url.scheme() == "magnet")
             {
-                return Outcome::Done(NewUrl { url, login: None });
+                return Outcome::Done(NewUrl { url, login: None, batch: None });
             }
         }
         self.follow_site_login(site_login);
@@ -2305,6 +2324,13 @@ impl AddUrl {
                     return Outcome::Closed;
                 }
                 if ok || (enter && !list_was_open) {
+                    if let Some(urls) = telegram_batch_addresses(&self.address) {
+                        return Outcome::Done(NewUrl {
+                            url: urls[0].clone(),
+                            login: None,
+                            batch: Some(urls),
+                        });
+                    }
                     match crate::model::parse_address(&self.address) {
                         // A site this edition doesn't download from (edition.rs): why, here.
                         Ok(url) if crate::edition::refused(url.as_str()).is_some() => {
@@ -2314,6 +2340,7 @@ impl AddUrl {
                             return Outcome::Done(NewUrl {
                                 url,
                                 login: self.typed_login(),
+                                batch: None,
                             });
                         }
                         _ => self.error = Some(crate::i18n::t("Invalid address").into()),
@@ -2326,6 +2353,13 @@ impl AddUrl {
 
     /// The address typed or pasted, as OK hands it on: Done with it, or why not (`error`).
     fn go_on(&mut self) -> Outcome<NewUrl> {
+        if let Some(urls) = telegram_batch_addresses(&self.address) {
+            return Outcome::Done(NewUrl {
+                url: urls[0].clone(),
+                login: None,
+                batch: Some(urls),
+            });
+        }
         match crate::model::parse_address(&self.address) {
             // A site this edition doesn't download from (edition.rs): why, here.
             Ok(url) if crate::edition::refused(url.as_str()).is_some() => {
@@ -2335,6 +2369,7 @@ impl AddUrl {
                 return Outcome::Done(NewUrl {
                     url,
                     login: self.typed_login(),
+                    batch: None,
                 });
             }
             _ => self.error = Some(crate::i18n::t("Invalid address").into()),
@@ -11737,6 +11772,7 @@ mod tests {
             NewUrl {
                 url: Url::parse(&format!("http://127.0.0.1:9/{name}")).unwrap(),
                 login: None,
+                batch: None,
             },
             mdm_ipc::Command {
                 name: Some(name.to_owned()),
@@ -11939,6 +11975,7 @@ mod tests {
                 NewUrl {
                     url: Url::parse("http://127.0.0.1:9/get?id=7").unwrap(),
                     login: None,
+                    batch: None,
                 },
                 mdm_ipc::Command {
                     name: name.map(str::to_owned),

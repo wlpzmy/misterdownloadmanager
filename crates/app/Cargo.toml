@@ -92,6 +92,7 @@ regex = "1.13.1"
 # The preview pane's thumbnails on Linux (#1368): the freedesktop cache names them by their
 # file's address's MD5 (preview.rs); the engine's checksums already build it.
 md-5.workspace = true
+sha2.workspace = true
 
 # The system clipboard: on Android only the app in front may read it, through Java (lib.rs).
 [target.'cfg(not(target_os = "android"))'.dependencies]

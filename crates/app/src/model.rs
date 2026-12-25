@@ -1107,6 +1107,8 @@ pub enum Job {
     Remote(mdm_debrid::torrents::RemoteTorrent),
     /// A Telegram download through the independent `mdm-telegram` crate (MTProto pools).
     Telegram(crate::telegram::Run),
+    /// A split Telegram file: several message links downloaded concurrently, then merged.
+    TelegramBatch(crate::telegram::BatchRun),
     /// Files picked out of a ZIP on its server (#1775).
     Zip(mdm_engine::remotezip::Fetch),
 }
@@ -1376,6 +1378,7 @@ impl Job {
             Job::Torrent(t) => t.snapshot(),
             Job::Remote(r) => r.snapshot(),
             Job::Telegram(t) => t.snapshot(),
+            Job::TelegramBatch(t) => t.snapshot(),
             Job::Zip(z) => z.snapshot(),
             Job::Video { job, url } => tool_snapshot(job.progress(), url),
             Job::Gallery { job, url } => tool_snapshot(job.progress(), url),
@@ -1390,6 +1393,7 @@ impl Job {
             Job::Torrent(t) => t.cancel(),
             Job::Remote(r) => r.cancel(),
             Job::Telegram(t) => t.cancel(),
+            Job::TelegramBatch(t) => t.cancel(),
             Job::Zip(z) => z.cancel(),
         }
     }
@@ -1446,6 +1450,7 @@ impl Job {
             Job::Torrent(t) => t.set_speed_limit(rate),
             Job::Remote(r) => r.set_speed_limit(rate),
             Job::Telegram(t) => t.set_speed_limit(rate),
+            Job::TelegramBatch(t) => t.set_speed_limit(rate),
             Job::Zip(z) => z.set_speed_limit(rate),
             Job::Video { job, .. } => job.set_speed_limit(rate),
             Job::Gallery { job, .. } => job.set_speed_limit(rate),
@@ -1490,6 +1495,7 @@ impl Job {
             Job::Gallery { job, .. } => job.speed_limit(),
             Job::Remote(r) => r.speed_limit(),
             Job::Telegram(t) => t.speed_limit(),
+            Job::TelegramBatch(t) => t.speed_limit(),
             Job::Zip(z) => z.speed_limit(),
         }
     }
