@@ -737,6 +737,11 @@
             "null"
           ]
         },
+        "keep_parts": {
+          "default": false,
+          "description": "`/k`: for a split Telegram batch, keep the part files after the verified merge\n(default: remove them once the joined file is in place).",
+          "type": "boolean"
+        },
         "later": {
           "default": false,
           "description": "`/a`: add to the main queue, don't start.",
